@@ -1,15 +1,11 @@
 import { query } from './db.js';
 import { resolveAccountScope } from './unifiedInbox.js';
 
-export async function listMessages({ userId, accountId, folder = 'INBOX', limit = 50, offset = 0, unreadOnly, threaded, category }) {
-  const accountsResult = await query(
-    'SELECT id, include_in_unified_inbox FROM email_accounts WHERE user_id = $1 AND enabled = true',
-    [userId]
-  );
+export async function listMessages({ userId, accountId, folder = 'INBOX', limit = 50, offset = 0, unreadOnly, threaded, category, isAdmin = false }) {
   const {
     accountIds: scopedAccountIds,
     resolvedAccountId,
-  } = resolveAccountScope(accountsResult.rows, accountId);
+  } = await resolveAccountScope(userId, accountId, isAdmin);
   if (!scopedAccountIds.length) return { messages: [], total: 0 };
 
   let whereConditions = ['m.is_deleted = false'];

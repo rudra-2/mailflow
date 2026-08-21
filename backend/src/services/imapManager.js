@@ -16,6 +16,7 @@ import { getConnectionPolicy } from './connectionPolicy.js';
 import { applyInboxRules, applyBlockList } from './inboxRules.js';
 import { generateVCard } from '../utils/vcard.js';
 import { randomUUID } from 'crypto';
+import { getUserAccessibleAccountIds } from './accountAccess.js';
 
 
 // Shorthand for log lines — keeps domain visible while masking the local part.
@@ -4871,10 +4872,11 @@ export class ImapManager {
     }
   }
 
-  async syncNow(userId, accountId = null) {
+  async syncNow(userId, accountId = null, isAdmin = false) {
+    const accessibleIds = await getUserAccessibleAccountIds(userId, isAdmin);
     const result = await query(
-      'SELECT * FROM email_accounts WHERE user_id = $1 AND enabled = true AND protocol = $2',
-      [userId, 'imap']
+      'SELECT * FROM email_accounts WHERE id = ANY($1) AND enabled = true AND protocol = $2',
+      [accessibleIds, 'imap']
     );
     const accounts = accountId
       ? result.rows.filter(a => a.id === accountId)
@@ -4934,10 +4936,11 @@ export class ImapManager {
   // Metadata-only LIST + upsert, so it skips the syncingAccounts lock — safe to
   // run alongside a message sync. Disconnected accounts reconnect instead, which
   // runs syncFolders as part of connectAccount's startup sequence.
-  async syncFoldersNow(userId, accountId = null) {
+  async syncFoldersNow(userId, accountId = null, isAdmin = false) {
+    const accessibleIds = await getUserAccessibleAccountIds(userId, isAdmin);
     const result = await query(
-      'SELECT * FROM email_accounts WHERE user_id = $1 AND enabled = true AND protocol = $2',
-      [userId, 'imap']
+      'SELECT * FROM email_accounts WHERE id = ANY($1) AND enabled = true AND protocol = $2',
+      [accessibleIds, 'imap']
     );
     const accounts = accountId
       ? result.rows.filter(a => a.id === accountId)

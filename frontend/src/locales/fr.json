@@ -756,7 +756,17 @@
       "categorizationSection": "Catégorisation des e-mails",
       "categorizationEnabled": "Activer la catégorisation",
       "categorizationEnabledDesc": "Classe les e-mails entrants dans des onglets de catégories. Désactivé par défaut.",
-      "enabledGlobally": "Activé globalement"
+      "enabledGlobally": "Activé globalement",
+      "manageAccess": "Gérer les accès",
+      "manageAccessTitle": "Gérer les accès",
+      "manageAccessDescription": "Accorder ou révoquer l'accès à ce compte e-mail pour d'autres utilisateurs. Le propriétaire a toujours accès et ne peut pas être supprimé.",
+      "accessError": "Erreur lors du chargement des paramètres d'accès",
+      "accessSaved": "Paramètres d'accès enregistrés",
+      "saving": "Enregistrement…",
+      "saveAccess": "Enregistrer",
+      "grantAccess": "Accorder l'accès",
+      "owner": "Propriétaire",
+      "ownerCannotRemove": "Propriétaire (ne peut pas être supprimé)"
     },
     "folderMappings": {
       "title": "Mappage des dossiers",

@@ -128,11 +128,7 @@ router.get('/', searchLimiter, async (req, res) => {
   if (!trimmed) return res.json({ messages: [] });
   if (trimmed.length > 500) return res.status(400).json({ error: 'Search query too long' });
 
-  const accountsResult = await query(
-    'SELECT id, include_in_unified_inbox FROM email_accounts WHERE user_id = $1 AND enabled = true',
-    [req.session.userId]
-  );
-  const { accountIds: targetIds } = resolveAccountScope(accountsResult.rows, accountId);
+  const { accountIds: targetIds } = await resolveAccountScope(req.session.userId, accountId, req.session.isAdmin);
   if (!targetIds.length) return res.json({ messages: [] });
 
   const cap = Math.max(1, Math.min(parseInt(limit) || 50, 200));

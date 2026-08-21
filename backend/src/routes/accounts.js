@@ -8,6 +8,7 @@ import { validateHost } from '../services/hostValidation.js';
 import { getConnectionPolicy } from '../services/connectionPolicy.js';
 import { pluginRegistry } from '../plugins/registry.js';
 import { createKeyedSerializer } from '../utils/keyedSerializer.js';
+import { userHasAccountAccess, getUserAccessibleAccountIds } from '../services/accountAccess.js';
 
 // Serialize an account's reconnect triggers so a rapid settings change (e.g. a
 // gtd_enabled double-toggle) can't fire two overlapping disconnect→connect chains —
@@ -58,14 +59,21 @@ function safeAccount(row) {
 }
 
 router.get('/', async (req, res) => {
+  // Get account IDs the user has access to (admins see all)
+  const accessibleAccountIds = await getUserAccessibleAccountIds(req.session.userId, req.session.isAdmin);
+
+  if (!accessibleAccountIds.length) {
+    return res.json([]);
+  }
+
   const result = await query(
     `SELECT id, name, sender_name, email_address, color, protocol, imap_host, imap_port, imap_tls, imap_skip_tls_verify,
             smtp_host, smtp_port, smtp_tls, auth_user, smtp_auth_user, oauth_provider, enabled,
             include_in_unified_inbox,
             last_sync, sync_error, sort_order, folder_mappings, signature, created_at,
             categorization_enabled
-     FROM email_accounts WHERE user_id = $1 ORDER BY sort_order, created_at`,
-    [req.session.userId]
+     FROM email_accounts WHERE id = ANY($1) ORDER BY sort_order, created_at`,
+    [accessibleAccountIds]
   );
 
   // Attach aliases to each account in one query
@@ -155,6 +163,14 @@ router.post('/', async (req, res) => {
       imapManager.connectAccount(account).catch(console.error);
     }
 
+    // Grant access to the creator (for backward compatibility and new shared accounts)
+    await query(
+      `INSERT INTO email_account_users (email_account_id, user_id, created_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (email_account_id, user_id) DO NOTHING`,
+      [account.id, req.session.userId]
+    );
+
     res.json(safeAccount(account));
   } catch (err) {
     console.error(err);
@@ -166,8 +182,11 @@ router.put('/:id', async (req, res) => {
   const { id } = req.params;
   const updates = req.body;
 
-  // Verify ownership.
-  const check = await query('SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+  const check = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
   if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
 
   if ('name' in updates && hasHeaderInjectionChars(updates.name)) {
@@ -176,17 +195,16 @@ router.put('/:id', async (req, res) => {
   if ('sender_name' in updates && updates.sender_name && hasHeaderInjectionChars(updates.sender_name)) {
     return res.status(400).json({ error: 'Sender name cannot contain control characters' });
   }
+  if ('email_address' in updates && hasHeaderInjectionChars(updates.email_address)) {
+    return res.status(400).json({ error: 'Email address cannot contain control characters' });
+  }
+
   const policy = await getConnectionPolicy();
 
   if ('imap_host' in updates && updates.imap_host) {
-    const err = await validateHost(updates.imap_host, { allowPrivate: policy.allowPrivateHosts });
+    const err = (await validateHost(updates.imap_host, { allowPrivate: policy.allowPrivateHosts }))
+      || (!policy.allowNonstandardPorts && validatePort(updates.imap_port, ALLOWED_IMAP_PORTS));
     if (err) return res.status(400).json({ error: `IMAP: ${err}` });
-  }
-  if ('imap_port' in updates && updates.imap_port !== undefined && updates.imap_port !== null) {
-    if (!policy.allowNonstandardPorts) {
-      const err = validatePort(updates.imap_port, ALLOWED_IMAP_PORTS);
-      if (err) return res.status(400).json({ error: `IMAP: ${err}` });
-    }
   }
   if ('smtp_host' in updates && updates.smtp_host) {
     const err = await validateHost(updates.smtp_host, { allowPrivate: policy.allowPrivateHosts });
@@ -234,57 +252,27 @@ router.put('/:id', async (req, res) => {
     }
   }
 
-  // Write the core columns (if any changed), then let plugins persist their own owned fields into
-  // their stores (GTD: gtd_enabled/gtd_folders → plugin_account_config). A request may touch ONLY
-  // plugin fields (e.g. the GTD enable toggle), in which case there are no core columns to write —
-  // re-read the row for the response base instead of running an empty UPDATE.
-  let updated;
-  if (sets.length) {
-    values.push(id);
-    const result = await query(
-      `UPDATE email_accounts SET ${sets.join(', ')} WHERE id = $${i} RETURNING *`,
-      values
-    );
-    updated = result.rows[0];
-  } else {
-    const reread = await query('SELECT * FROM email_accounts WHERE id = $1', [id]);
-    updated = reread.rows[0];
+  if (sets.length === 0) {
+    return res.status(400).json({ error: 'No valid fields to update' });
   }
 
-  // Persist plugin-owned fields into their own stores; each returns { patch } (the saved values) to
-  // echo back on the response so the client sees them as if they were columns.
-  const persistResults = await pluginRegistry.collectHook('persistAccountSettings', {
-    accountId: id, updates,
-  });
-  const pluginPatch = {};
-  let pluginPersisted = false;
-  for (const r of persistResults) {
-    if (r?.patch) { Object.assign(pluginPatch, r.patch); pluginPersisted = true; }
-  }
-
-  if (!sets.length && !pluginPersisted) return res.status(400).json({ error: 'No valid fields to update' });
-
-  const payload = { ...safeAccount(updated), ...pluginPatch };
-  // Surface any plugin-rejected field sub-values (e.g. GTD folder paths reset to defaults) so the
-  // settings form can flag them. Keyed by field name as the client expects.
-  if (rejectedByField.gtd_folders) payload.gtd_folders_rejected = rejectedByField.gtd_folders;
-  res.json(payload);
-
-  // Sync live IMAP state after DB update (fire-and-forget, non-fatal). Core reconnect triggers
-  // are the connection/credential/host fields; a plugin can also require a reconnect for its own
-  // field change (GTD: a gtd_enabled toggle re-arms the tick, a folder remap backfills the newly
-  // designated folder) via validateAccountSettings' requiresReconnect.
-  const isDisabling = 'enabled' in updates && !updates.enabled;
-  const needsReconnect = !isDisabling && (
-    'enabled' in updates ||
-    'auth_user' in updates ||
-    'auth_pass' in updates ||
-    'imap_host' in updates ||
-    'imap_port' in updates ||
-    'imap_tls' in updates ||
-    'imap_skip_tls_verify' in updates ||
-    pluginRequiresReconnect
+  values.push(id);
+  const updated = await query(
+    `UPDATE email_accounts SET ${sets.join(', ')}, updated_at = NOW() WHERE id = $${i} RETURNING *`,
+    values
   );
+  const account = updated.rows[0];
+
+  // Let plugins persist their settings (e.g., GTD writes gtd_enabled/gtd_folders to its own table)
+  await pluginRegistry.collectHook('persistAccountSettings', {
+    account, updates,
+  });
+
+  // If the account was disabled and is now enabled, or vice versa, (re)connect or disconnect IMAP.
+  // Also reconnect if connection-critical fields changed (host, port, auth, TLS).
+  const isDisabling = updates.enabled === false && account.enabled === false;
+  const connectionFields = ['imap_host', 'imap_port', 'imap_tls', 'imap_skip_tls_verify', 'auth_user', 'auth_pass', 'oauth_provider', 'oauth_access_token', 'oauth_refresh_token', 'smtp_host', 'smtp_port', 'smtp_tls', 'smtp_auth_user', 'smtp_auth_pass'];
+  const needsReconnect = connectionFields.some(f => f in updates) || pluginRequiresReconnect;
 
   // Both branches queue through the per-account serializer so overlapping settings
   // changes (e.g. a rapid gtd_enabled double-toggle) apply their connection-state
@@ -299,12 +287,18 @@ router.put('/:id', async (req, res) => {
         .then(r => { if (r.rows.length) return imapManager.connectAccount(r.rows[0]); })
     ).catch(err => console.error(`Failed to reconnect account ${id} after update:`, err.message));
   }
+  res.json(safeAccount(account));
 });
 
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const check = await query('SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+
+    // Verify access (admin or assigned user).
+    const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+    if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+    const check = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
     if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
 
     // Delete from DB first (cascades to messages and folders immediately).
@@ -323,7 +317,12 @@ router.delete('/:id', async (req, res) => {
 
 router.post('/:id/reconnect', async (req, res) => {
   const { id } = req.params;
-  const result = await query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+  const result = await query('SELECT * FROM email_accounts WHERE id = $1', [id]);
   if (!result.rows.length) return res.status(404).json({ error: 'Account not found' });
 
   imapManager.connectAccount(result.rows[0]).catch(console.error);
@@ -334,7 +333,12 @@ router.post('/:id/reconnect', async (req, res) => {
 
 router.get('/:id/aliases', async (req, res) => {
   const { id } = req.params;
-  const check = await query('SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+  const check = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
   if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
 
   const result = await query(
@@ -355,7 +359,11 @@ router.post('/:id/aliases', async (req, res) => {
     return res.status(400).json({ error: 'Fields cannot contain control characters' });
   }
 
-  const check = await query('SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+  const check = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
   if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
 
   const result = await query(
@@ -374,11 +382,15 @@ router.put('/:id/aliases/:aliasId', async (req, res) => {
     return res.status(400).json({ error: 'Fields cannot contain control characters' });
   }
 
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
   const check = await query(
     `SELECT a.id, a.account_id FROM account_aliases a
-     JOIN email_accounts e ON a.account_id = e.id
-     WHERE a.id = $1 AND e.user_id = $2 AND e.id = $3`,
-    [aliasId, req.session.userId, id]
+       JOIN email_accounts e ON a.account_id = e.id
+       WHERE a.id = $1 AND e.id = $2`,
+    [aliasId, id]
   );
   if (!check.rows.length) return res.status(404).json({ error: 'Alias not found' });
 
@@ -393,11 +405,15 @@ router.put('/:id/aliases/:aliasId', async (req, res) => {
 router.delete('/:id/aliases/:aliasId', async (req, res) => {
   const { id, aliasId } = req.params;
 
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
   const check = await query(
     `SELECT a.id, a.account_id FROM account_aliases a
-     JOIN email_accounts e ON a.account_id = e.id
-     WHERE a.id = $1 AND e.user_id = $2 AND e.id = $3`,
-    [aliasId, req.session.userId, id]
+       JOIN email_accounts e ON a.account_id = e.id
+       WHERE a.id = $1 AND e.id = $2`,
+    [aliasId, id]
   );
   if (!check.rows.length) return res.status(404).json({ error: 'Alias not found' });
 
@@ -408,7 +424,12 @@ router.delete('/:id/aliases/:aliasId', async (req, res) => {
 
 router.get('/:id/folders', async (req, res) => {
   const { id } = req.params;
-  const check = await query('SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2', [id, req.session.userId]);
+
+  // Verify access (admin or assigned user).
+  const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+  if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
+  const check = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
   if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
 
   const result = await query(
@@ -420,9 +441,15 @@ router.get('/:id/folders', async (req, res) => {
 
 router.post('/:id/reindex', async (req, res) => {
   try {
+    const { id } = req.params;
+
+    // Verify access (admin or assigned user).
+    const hasAccess = await userHasAccountAccess(req.session.userId, id, req.session.isAdmin);
+    if (!hasAccess) return res.status(403).json({ error: 'Access denied' });
+
     const result = await query(
-      "SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2 AND enabled = true AND protocol = 'imap'",
-      [req.params.id, req.session.userId]
+      "SELECT * FROM email_accounts WHERE id = $1 AND enabled = true AND protocol = 'imap'",
+      [id]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'Account not found' });
 

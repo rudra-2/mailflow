@@ -10,6 +10,7 @@ import { reloadAuthSettings } from '../services/authLimiter.js';
 import { imapManager } from '../index.js';
 import { stopCardavUser } from '../services/carddavSync.js';
 import { pluginRegistry } from '../plugins/registry.js';
+import { getAccountUsers, setAccountUsers, getAccountsWithUserCounts } from '../services/accountAccess.js';
 
 const router = Router();
 router.use(requireAdmin);
@@ -61,6 +62,65 @@ router.patch('/users/:id', async (req, res) => {
 
   // If user is currently logged in, their session isAdmin will be refreshed on next /me call
   res.json({ ok: true });
+});
+
+// ── Email Account Access Management ────────────────────────────────────────────
+
+// Get all accounts with user counts (for admin listing)
+router.get('/accounts', async (req, res) => {
+  try {
+    const accounts = await getAccountsWithUserCounts();
+    res.json({ accounts });
+  } catch (err) {
+    console.error('GET /admin/accounts error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch accounts' });
+  }
+});
+
+// Get users who have access to a specific account
+router.get('/accounts/:id/users', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const accountCheck = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
+    if (!accountCheck.rows.length) {
+      return res.status(404).json({ error: 'Account not found' });
+    }
+
+    const users = await getAccountUsers(id);
+    // Also get all users for the selection UI
+    const allUsersResult = await query('SELECT id, username, display_name, is_admin FROM users ORDER BY username');
+
+    res.json({ users, allUsers: allUsersResult.rows });
+  } catch (err) {
+    console.error('GET /admin/accounts/:id/users error:', err.message);
+    res.status(500).json({ error: 'Failed to fetch account users' });
+  }
+});
+
+// Update users who have access to a specific account
+router.put('/accounts/:id/users', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { userIds } = req.body;
+
+    if (!Array.isArray(userIds)) {
+      return res.status(400).json({ error: 'userIds must be an array' });
+    }
+
+    const accountCheck = await query('SELECT id FROM email_accounts WHERE id = $1', [id]);
+    if (!accountCheck.rows.length) {
+      return res.status(404).json({ error: 'Account not found' });
+    }
+
+    await setAccountUsers(id, userIds);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('PUT /admin/accounts/:id/users error:', err.message);
+    if (err.message === 'One or more users not found') {
+      return res.status(400).json({ error: err.message });
+    }
+    res.status(500).json({ error: 'Failed to update account users' });
+  }
 });
 
 router.delete('/users/:id', async (req, res) => {

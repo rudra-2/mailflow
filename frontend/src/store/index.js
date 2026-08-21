@@ -780,7 +780,9 @@ export const useStore = create((set, get) => ({
       set({ senderFavicons: false });
       try { await api.savePreferences({ senderFavicons: false }); }
       finally {
-        if (get().user?.id === userId) set({ senderFaviconsSaving: false });
+        if (get().user?.id === userId) {
+          set({ senderFaviconsLoaded: true, senderFaviconsSaving: false });
+        }
       }
       return;
     }

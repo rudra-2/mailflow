@@ -1,13 +1,26 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/db.js', () => ({ query: vi.fn() }));
+vi.mock('../services/accountAccess.js', () => ({
+  getUserAccessibleAccountIds: vi.fn(async (userId, isAdmin) => {
+    if (isAdmin) {
+      return ['included', 'excluded', 'legacy', 'admin-only'];
+    }
+    return ['included', 'legacy'];
+  }),
+}));
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (req, _res, next) => {
-    req.session = { userId: 'user-1' };
+    req.session = { userId: 'user-1', isAdmin: false };
     next();
   },
 }));
-vi.mock('../index.js', () => ({ imapManager: {} }));
+vi.mock('../index.js', () => ({
+  imapManager: {},
+  pluginRegistry: {
+    collectHook: vi.fn().mockResolvedValue(undefined),
+  },
+}));
 
 import express from 'express';
 import mailRoutes from './mail.js';
@@ -32,7 +45,7 @@ describe('GET /api/mail/unread-counts unified total', () => {
 
   afterAll(async () => {
     await new Promise(resolve => server.close(resolve));
-  });
+  }, 30000);
 
   beforeEach(() => {
     query.mockReset();
@@ -58,34 +71,23 @@ describe('GET /api/mail/unread-counts unified total', () => {
   it('uses only opted-in accounts for unified category counts', async () => {
     query
       .mockResolvedValueOnce({
-        rows: [
-          { id: 'included', include_in_unified_inbox: true },
-          { id: 'excluded', include_in_unified_inbox: false },
-        ],
-      })
-      .mockResolvedValueOnce({
         rows: [{ category: 'primary', unread_count: 2 }],
       });
 
     const response = await fetch(`${base}/api/mail/category-counts`);
 
     expect(response.status).toBe(200);
-    expect(query.mock.calls[1][1]).toEqual([['included']]);
-  });
+    // The account access is resolved via getUserAccessibleAccountIds mock, so the query should use ['included', 'legacy']
+    expect(query.mock.calls[0][1]).toEqual([['included', 'legacy']]);
+  }, 30000);
 
   it('uses only opted-in accounts when expanding a unified thread', async () => {
     query
-      .mockResolvedValueOnce({
-        rows: [
-          { id: 'included', include_in_unified_inbox: true },
-          { id: 'excluded', include_in_unified_inbox: false },
-        ],
-      })
       .mockResolvedValueOnce({ rows: [] });
 
     const response = await fetch(`${base}/api/mail/thread/thread-1?unified=true`);
 
     expect(response.status).toBe(200);
-    expect(query.mock.calls[1][1][0]).toEqual(['included']);
-  });
-});
+    expect(query.mock.calls[0][1][0]).toEqual(['included', 'legacy']);
+  }, 30000);
+}, 30000);

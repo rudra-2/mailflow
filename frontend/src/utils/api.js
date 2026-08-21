@@ -214,6 +214,11 @@ export const api = {
   updateAlias: (accountId, aliasId, data) => request('PUT', `/accounts/${accountId}/aliases/${aliasId}`, data),
   deleteAlias: (accountId, aliasId) => request('DELETE', `/accounts/${accountId}/aliases/${aliasId}`),
 
+  // Admin: Account Access Management
+  getAdminAccounts: () => request('GET', '/admin/accounts'),
+  getAccountUsers: (accountId) => request('GET', `/admin/accounts/${accountId}/users`),
+  updateAccountUsers: (accountId, userIds) => request('PUT', `/admin/accounts/${accountId}/users`, { userIds }),
+
   // Mail
   getMessages: (params) => {
     const qs = new URLSearchParams(params).toString();

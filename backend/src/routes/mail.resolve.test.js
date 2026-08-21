@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 vi.mock('../services/db.js', () => ({ query: vi.fn() }));
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (req, _res, next) => {
-    req.session = { userId: 'user-1' };
+    req.session = { userId: 'user-1', isAdmin: false };
     next();
   },
 }));
@@ -51,8 +51,8 @@ describe('GET /api/mail/resolve-message account scope', () => {
 
     expect(response.status).toBe(200);
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain('m.account_id = $3');
-    expect(params).toEqual([MESSAGE_ID, 'user-1', ACCOUNT_ID]);
+    expect(sql).toContain('a.user_id = $3');
+    expect(params).toEqual([MESSAGE_ID, ACCOUNT_ID, 'user-1', false]);
   });
 
   it('keeps unscoped deep-link resolution backward compatible', async () => {
@@ -62,7 +62,7 @@ describe('GET /api/mail/resolve-message account scope', () => {
 
     expect(response.status).toBe(200);
     const [, params] = query.mock.calls[0];
-    expect(params).toEqual([MESSAGE_ID, 'user-1', null]);
+    expect(params).toEqual([MESSAGE_ID, null, 'user-1', false]);
   });
 
   it('rejects a malformed account scope before querying', async () => {

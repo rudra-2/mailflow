@@ -11,6 +11,7 @@ import { resolveTrashFolder, resolveAllTrashPaths, resolveAllDraftsPaths, resolv
 import { pluginRegistry } from '../plugins/registry.js';
 import { listMessages } from '../services/messageService.js';
 import { resolveAccountScope } from '../services/unifiedInbox.js';
+import { userHasAccountAccess, getAccessibleAccount } from '../services/accountAccess.js';
 import { validateHost } from '../services/hostValidation.js';
 import { safeFetch } from '../services/safeFetch.js';
 import { safeFilename, attachmentDisposition } from '../utils/contentDisposition.js';
@@ -37,6 +38,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 function areValidUUIDs(ids) {
   return ids.every(id => typeof id === 'string' && UUID_RE.test(id));
 }
+
+// Fetch a message row + verify the session user has access to its account
+// (owner, granted user, or admin). Returns { message } on success or
+// { status, error } on failure. The message-by-id handlers below share this
+// shape so authorization lives in exactly one place (accountAccess.js). A denial
+// returns 404 — not 403 — to avoid leaking that an unauthorized message exists.
 
 // Strip NUL bytes from strings before DB writes. PostgreSQL UTF-8 text columns
 // reject 0x00, and malformed MIME bodies can contain embedded NUL characters.
@@ -120,6 +127,7 @@ router.get('/messages', async (req, res) => {
     unreadOnly,
     threaded,
     category: safeCategory,
+    isAdmin: req.session.isAdmin,
   });
 
   if (resolvedAccountId && messages.length) {
@@ -146,10 +154,11 @@ router.get('/messages/:id', async (req, res) => {
       FROM messages m
       JOIN email_accounts a ON m.account_id = a.id
       WHERE m.id = $1
-        AND a.user_id = $2
         AND m.is_deleted = false
-    `, [id, req.session.userId]);
+    `, [id]);
     if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
+    const hasAccess = await userHasAccountAccess(req.session.userId, result.rows[0].account_id, req.session.isAdmin);
+    if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
     res.json(result.rows[0]);
   } catch (err) {
     console.error('GET /messages/:id error:', err.message);
@@ -183,28 +192,36 @@ router.get('/resolve-message', async (req, res) => {
   try {
     // Durable match on the stable Message-ID header. When the same email exists in more
     // than one folder (e.g. INBOX + Archive), prefer the INBOX copy, then the most recent.
+    // Scope to accounts the user has access to (owner, granted, or admin).
+    const userId = req.session.userId;
+    const isAdmin = req.session.isAdmin;
     let result = await query(`
       SELECT ${COLS}
       FROM messages m
       JOIN email_accounts a ON m.account_id = a.id
       WHERE m.message_id = $1
-        AND a.user_id = $2
         AND m.is_deleted = false
-        AND ($3::uuid IS NULL OR m.account_id = $3)
+        AND ($2::uuid IS NULL OR m.account_id = $2)
+        AND (a.user_id = $3
+             OR EXISTS (SELECT 1 FROM email_account_users eau
+                        WHERE eau.email_account_id = a.id AND eau.user_id = $3)
+             OR $4)
       ORDER BY (m.folder = 'INBOX') DESC, m.date DESC NULLS LAST
       LIMIT 1
-    `, [ref, req.session.userId, accountId]);
-    // Legacy links / push notifications carry the UUID primary key.
+    `, [ref, accountId, userId, isAdmin]);
     if (result.rows.length === 0 && UUID_RE.test(ref)) {
       result = await query(`
         SELECT ${COLS}
         FROM messages m
         JOIN email_accounts a ON m.account_id = a.id
         WHERE m.id = $1
-          AND a.user_id = $2
           AND m.is_deleted = false
-          AND ($3::uuid IS NULL OR m.account_id = $3)
-      `, [ref, req.session.userId, accountId]);
+          AND ($2::uuid IS NULL OR m.account_id = $2)
+          AND (a.user_id = $3
+               OR EXISTS (SELECT 1 FROM email_account_users eau
+                          WHERE eau.email_account_id = a.id AND eau.user_id = $3)
+               OR $4)
+      `, [ref, accountId, userId, isAdmin]);
     }
     if (result.rows.length === 0) return res.status(404).json({ error: 'Message not found' });
     res.json(result.rows[0]);
@@ -235,13 +252,7 @@ router.get('/thread/:threadId', async (req, res) => {
   if (!threadId) return res.status(400).json({ error: 'threadId required' });
 
   try {
-    const accountsResult = await query(
-      'SELECT id, include_in_unified_inbox FROM email_accounts WHERE user_id = $1 AND enabled = true',
-      [req.session.userId]
-    );
-    const accountIds = req.query.unified === 'true'
-      ? resolveAccountScope(accountsResult.rows).accountIds
-      : accountsResult.rows.map(row => row.id);
+    const { accountIds } = await resolveAccountScope(req.session.userId, req.query.accountId, req.session.isAdmin);
     if (!accountIds.length) return res.json({ messages: [] });
 
     // Show all non-deleted messages in the thread regardless of folder. This includes
@@ -288,10 +299,14 @@ router.get('/unread-counts', async (req, res) => {
     SELECT m.account_id, a.include_in_unified_inbox, COUNT(*) AS count
     FROM messages m
     JOIN email_accounts a ON a.id = m.account_id
-    WHERE a.user_id = $1 AND a.enabled = true
+    WHERE (a.user_id = $1
+           OR EXISTS (SELECT 1 FROM email_account_users eau
+                      WHERE eau.email_account_id = a.id AND eau.user_id = $1)
+           OR $2)
+      AND a.enabled = true
       AND m.folder = 'INBOX' AND m.is_read = false AND m.is_deleted = false
     GROUP BY m.account_id, a.include_in_unified_inbox
-  `, [req.session.userId]);
+  `, [req.session.userId, req.session.isAdmin]);
 
   const byAccount = {};
   let total = 0;
@@ -331,11 +346,15 @@ router.get('/messages/:id/body', async (req, res) => {
     SELECT m.*, a.user_id, u.preferences FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
     JOIN users u ON u.id = a.user_id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+  `, [id]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
+  // Authorization — owner, granted user, or admin (a.user_id above is the account
+  // OWNER for image-blocking prefs; access is checked separately here).
+  const hasAccess = await userHasAccountAccess(req.session.userId, message.account_id, req.session.isAdmin);
+  if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
 
   // Return cached body if available — but re-fetch when the cached HTML still
   // contains unresolved cid: references, or http:// image URLs that were cached
@@ -468,11 +487,13 @@ router.get('/messages/:id/headers', async (req, res) => {
   const result = await query(`
     SELECT m.*, a.user_id FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+  `, [id]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
+  const hasAccess = await userHasAccountAccess(req.session.userId, message.account_id, req.session.isAdmin);
+  if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
 
   try {
     const accountResult = await query('SELECT * FROM email_accounts WHERE id = $1', [message.account_id]);
@@ -520,11 +541,13 @@ router.get('/messages/:id/attachments.zip', async (req, res) => {
   const result = await query(`
     SELECT m.*, a.user_id FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+  `, [id]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
+  const hasAccess = await userHasAccountAccess(req.session.userId, message.account_id, req.session.isAdmin);
+  if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
 
   const attachments = typeof message.attachments === 'string'
     ? JSON.parse(message.attachments || '[]')
@@ -604,11 +627,13 @@ router.get('/messages/:id/attachments/:part', async (req, res) => {
   const result = await query(`
     SELECT m.*, a.user_id FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+  `, [id]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
+  const hasAccess = await userHasAccountAccess(req.session.userId, message.account_id, req.session.isAdmin);
+  if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
 
   // Find attachment metadata
   const attachments = typeof message.attachments === 'string'
@@ -656,8 +681,12 @@ router.patch('/messages/:id/read', async (req, res) => {
            END AS sibling_count
     FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)
+  `, [id, req.session.userId, req.session.isAdmin]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
@@ -719,8 +748,12 @@ router.patch('/messages/:id/star', async (req, res) => {
            END AS sibling_count
     FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)
+  `, [id, req.session.userId, req.session.isAdmin]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
@@ -764,14 +797,14 @@ router.post('/sync', async (req, res) => {
   const { accountId } = req.body; // optional — omit for all accounts
   if (accountId) {
     if (!UUID_RE.test(accountId)) return res.status(400).json({ error: 'Invalid account id' });
-    const check = await query(
-      'SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2',
-      [accountId, req.session.userId]
-    );
-    if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+    const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+    if (!account) return res.status(404).json({ error: 'Account not found' });
   }
-  // Run sync in background so response returns immediately
-  imapManager.syncNow(req.session.userId, accountId || null)
+  // Run sync in background so response returns immediately.
+  // For a specific account, the sync must run under the account's OWNER so the
+  // IMAP connection uses the correct credentials. The sync engine already
+  // maintains one connection per account, keyed by account.id.
+  imapManager.syncNow(req.session.userId, accountId || null, req.session.isAdmin)
     .catch(err => console.error('syncNow error:', err.message));
   res.json({ ok: true });
 });
@@ -783,15 +816,12 @@ router.post('/sync-folders', async (req, res) => {
   const { accountId } = req.body; // optional — omit for all accounts
   if (accountId) {
     if (!UUID_RE.test(accountId)) return res.status(400).json({ error: 'Invalid account id' });
-    const check = await query(
-      'SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2',
-      [accountId, req.session.userId]
-    );
-    if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+    const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+    if (!account) return res.status(404).json({ error: 'Account not found' });
   }
   // Run in background so the response returns immediately; the folders_synced
   // broadcast tells clients when to refetch the folder list.
-  imapManager.syncFoldersNow(req.session.userId, accountId || null)
+  imapManager.syncFoldersNow(req.session.userId, accountId || null, req.session.isAdmin)
     .catch(err => console.error('syncFoldersNow error:', err.message));
   res.json({ ok: true });
 });
@@ -803,14 +833,11 @@ router.post('/sync-folder', async (req, res) => {
   if (!UUID_RE.test(accountId)) return res.status(400).json({ error: 'Invalid account id' });
   if (!isValidFolderName(folder)) return res.status(400).json({ error: 'Invalid folder name' });
 
-  const check = await query(
-    'SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2',
-    [accountId, req.session.userId]
-  );
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   // Fire-and-forget — response returns immediately, WebSocket sync_complete notifies frontend
-  imapManager.syncFolderOnDemand(check.rows[0], folder)
+  imapManager.syncFolderOnDemand(account, folder)
     .catch(err => console.error('syncFolderOnDemand error:', err.message));
 
   res.json({ ok: true });
@@ -821,19 +848,16 @@ router.post('/mark-all-read', async (req, res) => {
   const { accountId, folder = 'INBOX' } = req.body;
   if (!accountId || !UUID_RE.test(accountId)) return res.status(400).json({ error: 'Invalid account id' });
   if (!isValidFolderName(folder)) return res.status(400).json({ error: 'Invalid folder name' });
-  const check = await query(
-    'SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2',
-    [accountId, req.session.userId]
-  );
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
   await query('UPDATE messages SET is_read = true, read_changed_at = NOW() WHERE account_id = $1 AND folder = $2', [accountId, folder]);
   await query('UPDATE folders SET unread_count = 0 WHERE account_id = $1 AND path = $2', [accountId, folder])
     .catch(err => console.error('Folder count update failed:', err.message));
   // Also update IMAP so the change survives the next sync (non-fatal if it fails)
-  imapManager.markAllReadImap(check.rows[0], folder).catch(err =>
+  imapManager.markAllReadImap(account, folder).catch(err =>
     console.warn('markAllReadImap failed:', err.message)
   );
-  imapManager.broadcast({ type: 'sync_complete', accountId }, check.rows[0].user_id);
+  imapManager.broadcast({ type: 'sync_complete', accountId }, account.user_id);
   res.json({ ok: true });
 });
 
@@ -843,8 +867,8 @@ router.post('/folders', async (req, res) => {
   if (!accountId || !name?.trim()) return res.status(400).json({ error: 'accountId and name required' });
   if (!isValidFolderName(name.trim())) return res.status(400).json({ error: 'Invalid folder name' });
   if (parentPath && !isValidFolderName(parentPath)) return res.status(400).json({ error: 'Invalid parent path' });
-  const check = await query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [accountId, req.session.userId]);
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   // Build path: if parentPath given, look up the delimiter used by this account's folders
   let path = name.trim();
@@ -855,7 +879,7 @@ router.post('/folders', async (req, res) => {
   }
 
   try {
-    await imapManager.createFolder(check.rows[0], path);
+    await imapManager.createFolder(account, path);
     await query(
       `INSERT INTO folders (account_id, path, name) VALUES ($1, $2, $3)
        ON CONFLICT (account_id, path) DO NOTHING`,
@@ -873,11 +897,11 @@ router.post('/folders/delete', async (req, res) => {
   const { accountId, path } = req.body;
   if (!accountId || !path) return res.status(400).json({ error: 'accountId and path required' });
   if (!isValidFolderName(path)) return res.status(400).json({ error: 'Invalid folder path' });
-  const check = await query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [accountId, req.session.userId]);
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   try {
-    await imapManager.deleteFolder(check.rows[0], path);
+    await imapManager.deleteFolder(account, path);
   } catch (err) {
     console.error(`IMAP deleteFolder failed for ${path}:`, err.message);
     return res.status(500).json({ error: 'Failed to delete folder on server' });
@@ -893,8 +917,8 @@ router.post('/folders/rename', async (req, res) => {
   if (!accountId || !oldPath || !newName?.trim()) return res.status(400).json({ error: 'Missing required fields' });
   if (!isValidFolderName(newName.trim())) return res.status(400).json({ error: 'Invalid folder name' });
   if (!isValidFolderName(oldPath)) return res.status(400).json({ error: 'Invalid folder path' });
-  const check = await query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [accountId, req.session.userId]);
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   // Build the new path by replacing only the last path component
   const delimResult = await query('SELECT delimiter FROM folders WHERE account_id = $1 AND path = $2', [accountId, oldPath]);
@@ -904,7 +928,7 @@ router.post('/folders/rename', async (req, res) => {
   const newPath = parts.join(delim);
 
   try {
-    await imapManager.renameFolder(check.rows[0], oldPath, newPath);
+    await imapManager.renameFolder(account, oldPath, newPath);
     await query(
       'UPDATE folders SET path = $1, name = $2, updated_at = NOW() WHERE account_id = $3 AND path = $4',
       [newPath, newName.trim(), accountId, oldPath]
@@ -922,11 +946,11 @@ router.post('/folders/empty', async (req, res) => {
   const { accountId, path } = req.body;
   if (!accountId || !path) return res.status(400).json({ error: 'accountId and path required' });
   if (!isValidFolderName(path)) return res.status(400).json({ error: 'Invalid folder path' });
-  const check = await query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [accountId, req.session.userId]);
-  if (!check.rows.length) return res.status(404).json({ error: 'Account not found' });
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   try {
-    await imapManager.emptyFolder(check.rows[0], path);
+    await imapManager.emptyFolder(account, path);
   } catch (err) {
     console.error(`IMAP emptyFolder failed for ${path}:`, err.message);
     return res.status(500).json({ error: 'Failed to empty folder on server' });
@@ -936,7 +960,7 @@ router.post('/folders/empty', async (req, res) => {
     'UPDATE folders SET total_count = 0, unread_count = 0 WHERE account_id = $1 AND path = $2',
     [accountId, path]
   );
-  imapManager.broadcast({ type: 'sync_complete', accountId }, check.rows[0].user_id);
+  imapManager.broadcast({ type: 'sync_complete', accountId }, account.user_id);
   res.json({ ok: true });
 });
 
@@ -960,8 +984,12 @@ router.post('/messages/bulk-read', async (req, res) => {
     const result = await query(
       `SELECT m.id, m.uid, m.folder, m.is_read, m.account_id, m.message_id FROM messages m
        JOIN email_accounts a ON m.account_id = a.id
-       WHERE m.id = ANY($2::uuid[]) AND a.user_id = $1`,
-      [req.session.userId, ids]
+       WHERE m.id = ANY($2::uuid[])
+         AND (a.user_id = $1
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $1)
+              OR $3)`,
+      [req.session.userId, ids, req.session.isAdmin]
     );
 
     const owned = result.rows;
@@ -1060,8 +1088,12 @@ router.post('/messages/bulk-delete', async (req, res) => {
     const result = await query(
       `SELECT m.*, a.user_id, a.folder_mappings FROM messages m
        JOIN email_accounts a ON m.account_id = a.id
-       WHERE m.id = ANY($2::uuid[]) AND a.user_id = $1`,
-      [req.session.userId, ids]
+       WHERE m.id = ANY($2::uuid[])
+         AND (a.user_id = $1
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $1)
+              OR $3)`,
+      [req.session.userId, ids, req.session.isAdmin]
     );
 
     const owned = result.rows;
@@ -1272,8 +1304,12 @@ router.post('/messages/bulk-move', async (req, res) => {
     const result = await query(
       `SELECT m.*, a.user_id FROM messages m
        JOIN email_accounts a ON m.account_id = a.id
-       WHERE m.id = ANY($2::uuid[]) AND a.user_id = $1`,
-      [req.session.userId, ids]
+       WHERE m.id = ANY($2::uuid[])
+         AND (a.user_id = $1
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $1)
+              OR $3)`,
+      [req.session.userId, ids, req.session.isAdmin]
     );
 
     const owned = result.rows;
@@ -1428,8 +1464,12 @@ router.post('/messages/bulk-archive', async (req, res) => {
     const result = await query(
       `SELECT m.*, a.user_id, a.folder_mappings FROM messages m
        JOIN email_accounts a ON m.account_id = a.id
-       WHERE m.id = ANY($2::uuid[]) AND a.user_id = $1`,
-      [req.session.userId, ids]
+       WHERE m.id = ANY($2::uuid[])
+         AND (a.user_id = $1
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $1)
+              OR $3)`,
+      [req.session.userId, ids, req.session.isAdmin]
     );
 
     const owned = result.rows;
@@ -1697,7 +1737,11 @@ router.post('/messages/:id/snooze', async (req, res) => {
   const msgResult = await query(
     `SELECT m.*, a.user_id FROM messages m
      JOIN email_accounts a ON a.id = m.account_id
-     WHERE m.id = $1 AND a.user_id = $2`,
+     WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)`,
     [id, req.session.userId]
   );
   if (!msgResult.rows.length) return res.status(404).json({ error: 'Message not found' });
@@ -1781,11 +1825,13 @@ router.delete('/messages/:id', async (req, res) => {
   const result = await query(`
     SELECT m.*, a.user_id FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+  `, [id]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
   const message = result.rows[0];
+  const hasAccess = await userHasAccountAccess(req.session.userId, message.account_id, req.session.isAdmin);
+  if (!hasAccess) return res.status(404).json({ error: 'Message not found' });
 
   const accountResult = await query('SELECT * FROM email_accounts WHERE id = $1', [message.account_id]);
   const account = accountResult.rows[0];
@@ -1877,7 +1923,11 @@ async function moveForSpamLabel(messageId, userId, destinationFolder, label) {
   const result = await query(`
     SELECT m.*, a.user_id, a.folder_mappings FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)
   `, [messageId, userId]);
 
   if (!result.rows.length) return { ok: false, status: 404, error: 'Message not found' };
@@ -1984,8 +2034,12 @@ router.post('/messages/:id/spam', async (req, res) => {
   const lookup = await query(`
     SELECT m.account_id, a.folder_mappings FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)
+  `, [id, req.session.userId, req.session.isAdmin]);
 
   if (!lookup.rows.length) return res.status(404).json({ error: 'Message not found' });
   const spamFolder = await resolveSpamFolder(lookup.rows[0].account_id, lookup.rows[0].folder_mappings);
@@ -2006,11 +2060,7 @@ router.get('/category-counts', async (req, res) => {
     return res.status(400).json({ error: 'Invalid account id' });
   }
 
-  const accountsResult = await query(
-    'SELECT id, include_in_unified_inbox FROM email_accounts WHERE user_id = $1 AND enabled = true',
-    [req.session.userId]
-  );
-  const { accountIds: scopedIds } = resolveAccountScope(accountsResult.rows, accountId);
+  const { accountIds: scopedIds } = await resolveAccountScope(req.session.userId, accountId, req.session.isAdmin);
   if (!scopedIds.length) return res.json({ counts: {} });
 
   const result = await query(`
@@ -2067,7 +2117,11 @@ router.post('/messages/:id/unsubscribe', async (req, res) => {
     SELECT m.list_unsubscribe, m.list_unsubscribe_post
     FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2 AND m.is_deleted = false
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3) AND m.is_deleted = false
   `, [id, req.session.userId]);
 
   if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
@@ -2138,8 +2192,12 @@ router.post('/messages/:id/ham', async (req, res) => {
   const lookup = await query(`
     SELECT m.account_id, m.folder, a.folder_mappings FROM messages m
     JOIN email_accounts a ON m.account_id = a.id
-    WHERE m.id = $1 AND a.user_id = $2
-  `, [id, req.session.userId]);
+    WHERE m.id = $1
+         AND (a.user_id = $2
+              OR EXISTS (SELECT 1 FROM email_account_users eau
+                         WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+              OR $3)
+  `, [id, req.session.userId, req.session.isAdmin]);
 
   if (!lookup.rows.length) return res.status(404).json({ error: 'Message not found' });
   const allSpam = await resolveAllSpamPaths(lookup.rows[0].account_id, lookup.rows[0].folder_mappings);

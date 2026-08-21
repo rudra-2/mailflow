@@ -447,7 +447,7 @@ function AccountForm({ initial, onSave, onCancel }) {
 function AccountsTab() {
   const { t } = useTranslation();
   const { accounts, setAccounts, updateAccount, unreadCounts, setUnreadCounts, addNotification, backfillProgress } = useStore();
-  const [subview, setSubview] = useState('list'); // 'list' | 'add' | 'edit' | 'folders' | 'aliases'
+  const [subview, setSubview] = useState('list'); // 'list' | 'add' | 'edit' | 'folders' | 'aliases' | 'access'
   const [editTarget, setEditTarget] = useState(null);
   const [folderMappings, setFolderMappings] = useState({});
   const [availableFolders, setAvailableFolders] = useState([]);
@@ -461,6 +461,13 @@ function AccountsTab() {
   const [aliasFormId, setAliasFormId] = useState(null);
   const [aliasFormError, setAliasFormError] = useState('');
   const [aliasFormSaving, setAliasFormSaving] = useState(false);
+
+  // Manage Access state
+  const [accessUsers, setAccessUsers] = useState([]);
+  const [allUsers, setAllUsers] = useState([]);
+  const [accessLoading, setAccessLoading] = useState(false);
+  const [accessSaving, setAccessSaving] = useState(false);
+  const [accessError, setAccessError] = useState('');
 
   const handleAdd = async (form) => {
     const account = await api.addAccount(form);
@@ -517,6 +524,39 @@ function AccountsTab() {
       await api.reindexAccount(id);
     } catch (err) {
       addNotification({ type: 'error', title: t('admin.accounts.reindexError'), body: err.message });
+    }
+  };
+
+  const handleAccessOpen = async (account) => {
+    setEditTarget(account);
+    setAccessLoading(true);
+    setAccessError('');
+    try {
+      const { users, allUsers } = await api.getAccountUsers(account.id);
+      setAccessUsers(users);
+      setAllUsers(allUsers);
+      setSubview('access');
+    } catch (err) {
+      setAccessError(err.message);
+      addNotification({ type: 'error', title: t('admin.accounts.accessError'), body: err.message });
+    } finally {
+      setAccessLoading(false);
+    }
+  };
+
+  const handleAccessSave = async () => {
+    const userIds = accessUsers.filter(u => u.hasAccess).map(u => u.id);
+    setAccessSaving(true);
+    setAccessError('');
+    try {
+      await api.updateAccountUsers(editTarget.id, userIds);
+      addNotification({ type: 'success', title: t('admin.accounts.accessSaved'), body: '' });
+      setSubview('list');
+      setEditTarget(null);
+    } catch (err) {
+      setAccessError(err.message);
+    } finally {
+      setAccessSaving(false);
     }
   };
 
@@ -852,6 +892,118 @@ function AccountsTab() {
     );
   }
 
+  if (subview === 'access' && editTarget) {
+    return (
+      <div>
+        <button onClick={() => { setSubview('list'); setEditTarget(null); }} style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          background: 'none', border: 'none', color: 'var(--text-secondary)',
+          cursor: 'pointer', fontSize: 13, padding: '0 0 16px 0',
+        }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+          {t('sidebar.backToAccounts')}
+        </button>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 4 }}>
+          {t('admin.accounts.manageAccessTitle')}
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 16 }}>
+          {editTarget.email_address}
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.6, padding: '10px 12px', background: 'var(--bg-tertiary)', borderRadius: 8, border: '1px solid var(--border-subtle)' }}>
+          {t('admin.accounts.manageAccessDescription')}
+        </div>
+
+        {accessLoading ? (
+          <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-tertiary)', fontSize: 13 }}>
+            {t('common.loading')}
+          </div>
+        ) : (
+          <>
+            {accessError && (
+              <div style={{
+                padding: '10px 14px', background: 'rgba(248,113,113,0.1)',
+                border: '1px solid rgba(248,113,113,0.3)', borderRadius: 8,
+                color: 'var(--red)', fontSize: 13, marginBottom: 14,
+              }}>
+                {accessError}
+              </div>
+            )}
+
+            {allUsers.map(user => {
+              const accessUser = accessUsers.find(u => u.id === user.id);
+              const hasAccess = accessUser?.hasAccess ?? false;
+              const isOwner = accessUser?.isOwner ?? false;
+
+              return (
+                <div key={user.id} style={{
+                  display: 'flex', alignItems: 'center', gap: 12,
+                  padding: '12px 14px', marginBottom: 8,
+                  border: '1px solid var(--border-subtle)', borderRadius: 10,
+                  background: 'var(--bg-tertiary)',
+                }}>
+                  <div style={{
+                    width: 34, height: 34, borderRadius: '50%', flexShrink: 0,
+                    background: 'var(--accent)', display: 'flex',
+                    alignItems: 'center', justifyContent: 'center',
+                    color: 'var(--accent-text)', fontWeight: 600, fontSize: 13,
+                  }}>
+                    {user.name?.[0]?.toUpperCase() || user.email?.[0]?.toUpperCase() || '?'}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
+                      {user.name || user.email}
+                      {isOwner && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 600, color: 'var(--accent)', background: 'rgba(99, 102, 241, 0.1)', padding: '1px 6px', borderRadius: 4 }}>{t('admin.accounts.owner')}</span>}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 1 }}>
+                      {user.email}
+                    </div>
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', userSelect: 'none' }}>
+                    <input
+                      type="checkbox"
+                      checked={hasAccess}
+                      disabled={isOwner || accessSaving}
+                      onChange={e => {
+                        if (isOwner) return;
+                        setAccessUsers(prev => prev.map(u => u.id === user.id ? { ...u, hasAccess: e.target.checked } : u));
+                      }}
+                      style={{
+                        width: 18, height: 18, accentColor: 'var(--accent)', cursor: isOwner || accessSaving ? 'not-allowed' : 'pointer',
+                      }}
+                    />
+                    <span style={{ marginLeft: 8, fontSize: 13, color: isOwner ? 'var(--text-secondary)' : 'var(--text-primary)' }}>
+                      {isOwner ? t('admin.accounts.ownerCannotRemove') : t('admin.accounts.grantAccess')}
+                    </span>
+                  </label>
+                </div>
+              );
+            })}
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
+              <button onClick={() => { setSubview('list'); setEditTarget(null); }} style={{
+                padding: '10px 16px', background: 'var(--bg-tertiary)',
+                border: '1px solid var(--border)', borderRadius: 8,
+                color: 'var(--text-secondary)', cursor: 'pointer', fontSize: 13,
+              }}>
+                {t('common.cancel')}
+              </button>
+              <button onClick={handleAccessSave} disabled={accessSaving} style={{
+                padding: '10px 20px', background: 'var(--accent)',
+                border: 'none', borderRadius: 8, color: 'var(--accent-text)',
+                fontSize: 13, fontWeight: 500, cursor: accessSaving ? 'not-allowed' : 'pointer',
+                opacity: accessSaving ? 0.7 : 1,
+              }}>
+                {accessSaving ? t('admin.accounts.saving') : t('admin.accounts.saveAccess')}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   if (subview === 'folders' && editTarget) {
     const FOLDER_ROLES = [
       { key: 'sent',    label: t('admin.folderMappings.sent'),    specialUse: '\\Sent' },
@@ -1019,6 +1171,13 @@ function AccountsTab() {
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <circle cx="12" cy="8" r="4"/>
                   <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/>
+                </svg>
+              </IconBtn>
+              <IconBtn onClick={() => handleAccessOpen(account)} title={t('admin.accounts.manageAccess')}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/>
                 </svg>
               </IconBtn>
               <IconBtn onClick={() => handleSyncFolders(account.id)} title={t('admin.accounts.syncFolders')}>

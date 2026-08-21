@@ -756,7 +756,17 @@
       "categorizationSection": "Categorización de correo",
       "categorizationEnabled": "Activar categorización del buzón",
       "categorizationEnabledDesc": "Clasifica los correos entrantes en pestañas de categorías. Desactivado por defecto.",
-      "enabledGlobally": "Activado globalmente"
+      "enabledGlobally": "Activado globalmente",
+      "manageAccess": "Gestionar acceso",
+      "manageAccessTitle": "Gestionar acceso",
+      "manageAccessDescription": "Otorgar o revocar acceso a esta cuenta de correo para otros usuarios. El propietario siempre tiene acceso y no puede ser eliminado.",
+      "accessError": "Error al cargar la configuración de acceso",
+      "accessSaved": "Configuración de acceso guardada",
+      "saving": "Guardando…",
+      "saveAccess": "Guardar",
+      "grantAccess": "Otorgar acceso",
+      "owner": "Propietario",
+      "ownerCannotRemove": "Propietario (no se puede eliminar)"
     },
     "folderMappings": {
       "title": "Asignación de carpetas",

@@ -7,6 +7,7 @@ import sanitizeHtml from 'sanitize-html';
 import { sanitizeSignature, sanitizeComposeBody } from '../services/emailSanitizer.js';
 import { embedInlineDataImages } from '../utils/inlineImages.js';
 import { imapManager } from '../index.js';
+import { getAccessibleAccount } from '../services/accountAccess.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -130,11 +131,9 @@ router.post('/draft', async (req, res) => {
   const { accountId, aliasId, to, cc, bcc, subject, body, bodyIsHtml = false, quotedBody, quotedBodyHtml, editedSignature, existingUid, existingFolder } = req.body;
   if (!accountId) return res.status(400).json({ error: 'accountId required' });
 
-  const ownerCheck = await query(
-    'SELECT id FROM email_accounts WHERE id = $1 AND user_id = $2',
-    [accountId, req.session.userId]
-  );
-  if (!ownerCheck.rows.length) return res.status(404).json({ error: 'Account not found' });
+  // Check account access - owner, granted user, or admin
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   try {
     const { rawMessage, account, meta } = await buildRawDraft({ accountId, aliasId, to, cc, bcc, subject, body, bodyIsHtml, quotedBody, quotedBodyHtml, editedSignature });
@@ -193,14 +192,11 @@ router.delete('/draft/:uid', async (req, res) => {
   const { accountId, folder } = req.query;
   if (!accountId || !folder) return res.status(400).json({ error: 'accountId and folder required' });
 
-  const ownerCheck = await query(
-    'SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2',
-    [accountId, req.session.userId]
-  );
-  if (!ownerCheck.rows.length) return res.status(404).json({ error: 'Account not found' });
+  // Check account access - owner, granted user, or admin
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
 
   try {
-    const account = ownerCheck.rows[0];
     await imapManager.permanentDeleteMessage(account, uid, folder);
     await query(
       'DELETE FROM messages WHERE account_id = $1 AND uid = $2 AND folder = $3',

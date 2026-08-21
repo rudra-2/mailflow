@@ -756,7 +756,17 @@
       "categorizationSection": "Email Categorization",
       "categorizationEnabled": "Enable inbox categorization",
       "categorizationEnabledDesc": "Sort incoming emails into category tabs. Disabled by default.",
-      "enabledGlobally": "Enabled globally"
+      "enabledGlobally": "Enabled globally",
+      "manageAccess": "Manage Access",
+      "manageAccessTitle": "Manage Access",
+      "manageAccessDescription": "Grant or revoke access to this email account for other users. The account owner always has access and cannot be removed.",
+      "accessError": "Failed to load access settings",
+      "accessSaved": "Access settings saved",
+      "saving": "Saving…",
+      "saveAccess": "Save",
+      "grantAccess": "Grant access",
+      "owner": "Owner",
+      "ownerCannotRemove": "Owner (cannot remove)"
     },
     "folderMappings": {
       "title": "Folder mappings",

@@ -686,7 +686,17 @@
       "categorizationSection": "E-Mail-Kategorisierung",
       "categorizationEnabled": "Posteingang-Kategorisierung aktivieren",
       "categorizationEnabledDesc": "Eingehende E-Mails in Kategorie-Tabs einteilen. Standardmäßig deaktiviert.",
-      "enabledGlobally": "Global aktiviert"
+      "enabledGlobally": "Global aktiviert",
+      "manageAccess": "Zugriff verwalten",
+      "manageAccessTitle": "Zugriff verwalten",
+      "manageAccessDescription": "Anderen Benutzern Zugriff auf dieses E-Mail-Konto gewähren oder entziehen. Der Kontoinhaber hat immer Zugriff und kann nicht entfernt werden.",
+      "accessError": "Zugriffseinstellungen konnten nicht geladen werden",
+      "accessSaved": "Zugriffseinstellungen gespeichert",
+      "saving": "Wird gespeichert…",
+      "saveAccess": "Speichern",
+      "grantAccess": "Zugriff gewähren",
+      "owner": "Inhaber",
+      "ownerCannotRemove": "Inhaber (kann nicht entfernt werden)"
     },
     "folderMappings": {
       "title": "Ordnerzuordnungen",

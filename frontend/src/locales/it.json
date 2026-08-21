@@ -756,7 +756,17 @@
       "categorizationSection": "Categorizzazione email",
       "categorizationEnabled": "Abilita categorizzazione",
       "categorizationEnabledDesc": "Ordina le email in arrivo in schede di categoria. Disabilitato per impostazione predefinita.",
-      "enabledGlobally": "Abilitato globalmente"
+      "enabledGlobally": "Abilitato globalmente",
+      "manageAccess": "Gestisci accessi",
+      "manageAccessTitle": "Gestisci accessi",
+      "manageAccessDescription": "Concedi o revoca l'accesso a questo account email per altri utenti. Il proprietario ha sempre accesso e non può essere rimosso.",
+      "accessError": "Errore durante il caricamento delle impostazioni di accesso",
+      "accessSaved": "Impostazioni di accesso salvate",
+      "saving": "Salvataggio…",
+      "saveAccess": "Salva",
+      "grantAccess": "Concedi accesso",
+      "owner": "Proprietario",
+      "ownerCannotRemove": "Proprietario (non può essere rimosso)"
     },
     "folderMappings": {
       "title": "Mappatura cartelle",

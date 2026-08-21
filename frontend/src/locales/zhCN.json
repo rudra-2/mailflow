@@ -756,7 +756,17 @@
       "categorizationSection": "邮件分类",
       "categorizationEnabled": "启用收件箱分类",
       "categorizationEnabledDesc": "将收到的邮件按类别选项卡分类。默认禁用。",
-      "enabledGlobally": "已全局启用"
+      "enabledGlobally": "已全局启用",
+      "manageAccess": "管理访问权限",
+      "manageAccessTitle": "管理访问权限",
+      "manageAccessDescription": "为其他用户授予或撤销对此电子邮件账户的访问权限。账户所有者始终拥有访问权限且无法被移除。",
+      "accessError": "无法加载访问设置",
+      "accessSaved": "访问设置已保存",
+      "saving": "保存中…",
+      "saveAccess": "保存",
+      "grantAccess": "授予访问权限",
+      "owner": "所有者",
+      "ownerCannotRemove": "所有者（无法移除）"
     },
     "folderMappings": {
       "title": "文件夹映射",

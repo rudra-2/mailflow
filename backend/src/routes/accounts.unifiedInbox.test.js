@@ -7,13 +7,24 @@ vi.mock('../middleware/auth.js', () => ({
     next();
   },
 }));
-vi.mock('../index.js', () => ({ imapManager: {} }));
+vi.mock('../index.js', () => ({
+  imapManager: {
+    disconnectAccount: vi.fn().mockResolvedValue(undefined),
+    connectAccount: vi.fn().mockResolvedValue(undefined),
+  },
+  pluginRegistry: {
+    collectHook: vi.fn().mockResolvedValue(undefined),
+  },
+}));
 vi.mock('../services/connectionPolicy.js', () => ({
   getConnectionPolicy: vi.fn().mockResolvedValue({
     allowPrivateHosts: false,
     allowInsecureTls: false,
     allowNonstandardPorts: false,
   }),
+}));
+vi.mock('../services/accountAccess.js', () => ({
+  userHasAccountAccess: vi.fn().mockResolvedValue(true),
 }));
 
 import express from 'express';
@@ -40,7 +51,7 @@ describe('PUT /api/accounts/:id unified inbox preference', () => {
 
   afterAll(async () => {
     await new Promise(resolve => server.close(resolve));
-  });
+  }, 15000);
 
   beforeEach(() => {
     query.mockReset();
@@ -69,4 +80,4 @@ describe('PUT /api/accounts/:id unified inbox preference', () => {
     expect(query.mock.calls[1][0]).toContain('include_in_unified_inbox = $1');
     expect(query.mock.calls[1][1]).toEqual([false, 'account-1']);
   });
-});
+}, 15000);

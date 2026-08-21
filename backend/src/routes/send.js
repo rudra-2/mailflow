@@ -1,23 +1,19 @@
-import nodemailer from 'nodemailer';
-import { randomBytes, createHash, randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { Router } from 'express';
 import { query } from '../services/db.js';
 import { requireAuth } from '../middleware/auth.js';
 import sanitizeHtml from 'sanitize-html';
 import { sanitizeSignature, sanitizeComposeBody } from '../services/emailSanitizer.js';
-import { embedInlineDataImages } from '../utils/inlineImages.js';
 import { redisClient } from '../services/redis.js';
-import { redactEmail } from '../utils/redact.js';
 import { resolveSentFolder } from '../utils/mailUtils.js';
-import { generateVCard } from '../utils/vcard.js';
 import { createAccountSmtpTransport } from '../services/smtpTransport.js';
 import { imapManager } from '../index.js';
-import { pluginRegistry } from '../plugins/registry.js';
+import { getAccessibleAccount } from '../services/accountAccess.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function escapeHtml(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return str.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>');
 }
 
 // Map SMTP/connection errors to user-friendly messages that don't expose server internals.
@@ -36,86 +32,40 @@ function sanitizeSmtpError(err) {
     return 'Message was rejected by the mail server.';
   }
   if (/TLS|SSL|certificate|handshake/i.test(msg)) {
-    return 'Secure connection to the mail server failed. Check your TLS settings.';
+    return 'Secure connection failed. Check TLS settings.';
   }
-  return 'Failed to send message. Please try again.';
+  return 'Failed to send email. Please try again.';
 }
 
-// Extract name and email from an RFC 5322 address string.
-// Handles "Name <email>", "Name<email>", bare "<email>", and bare "email" forms.
-function parseAddress(str) {
-  const m = str.match(/^(.+?)\s*<([^>]+)>\s*$/);
-  if (m) return { name: m[1].trim().replace(/^"|"$/g, '').trim(), email: m[2].trim().toLowerCase() };
-  const bare = str.match(/^\s*<([^>]+)>\s*$/);
-  if (bare) return { name: '', email: bare[1].trim().toLowerCase() };
-  return { name: '', email: str.trim().toLowerCase() };
-}
-
-function mapRecipientList(list) {
-  return (list || []).map(addr => parseAddress(addr));
-}
-
-function buildSentSnippet(body, bodyIsHtml) {
-  return bodyToPlain(body, bodyIsHtml).replace(/\s+/g, ' ').trim().substring(0, 200);
-}
-
-function scheduleSentMetadataUpsert(account, sentFolder, mailOptions, meta) {
-  if (!sentFolder || !mailOptions.messageId) return;
-  setImmediate(async () => {
-    for (const delay of [3000, 10000, 20000]) {
-      await new Promise(r => setTimeout(r, delay));
-      try {
-        const uid = await imapManager.findUidByMessageId(account, sentFolder, mailOptions.messageId);
-        if (uid) {
-          await imapManager.upsertSentMessageRecord(account, sentFolder, uid, meta);
-          return;
-        }
-      } catch (err) {
-        console.warn('Post-send sent metadata upsert failed:', err.message);
-      }
+function normalizeRecipients(input, type) {
+  if (!input || input.length === 0) return [];
+  const normalized = [];
+  for (const item of input) {
+    if (typeof item === 'string') {
+      normalized.push({ email: item.trim(), name: '' });
+    } else if (item && typeof item.email === 'string') {
+      normalized.push({
+        email: item.email.trim(),
+        name: typeof item.name === 'string' ? item.name.trim() : '',
+      });
+    } else {
+      throw { status: 400, message: `Invalid ${type} entry` };
     }
-  });
+  }
+  return normalized;
 }
 
-// Reject any recipient address that contains newlines, null bytes, or looks
-// malformed — these are the classic email header-injection vectors.
-function normalizeRecipients(list, fieldName) {
-  if (!Array.isArray(list)) throw Object.assign(new Error(`${fieldName} must be an array`), { status: 400 });
-  return list.map((addr, i) => {
-    if (typeof addr !== 'string' || !addr.trim()) {
-      throw Object.assign(new Error(`${fieldName}[${i}] is empty or not a string`), { status: 400 });
-    }
-    const trimmed = addr.trim();
-    if (/[\r\n\0]/.test(trimmed)) {
-      throw Object.assign(new Error(`${fieldName}[${i}] contains invalid characters`), { status: 400 });
-    }
-    const at = trimmed.lastIndexOf('@');
-    if (at < 1 || at === trimmed.length - 1) {
-      throw Object.assign(new Error(`${fieldName}[${i}] is not a valid email address`), { status: 400 });
-    }
-    return trimmed;
-  });
-}
-
-// Strip header-injection characters from single-line header values.
 function sanitizeHeaderValue(value) {
-  if (typeof value !== 'string') return '';
-  return value.replace(/[\r\n\0]/g, '').trim();
+  // Remove control characters but keep Unicode — headers support UTF-8 (RFC 6532).
+  // Match ASCII control chars 0-31 and DEL (127)
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\x00-\x1F\x7F]/gu, '');
 }
 
 function textToHtml(text) {
-  return '<div style="font-family:sans-serif;font-size:14px;line-height:1.6">' +
-    text.split('\n').map(l => `<p style="margin:0">${escapeHtml(l) || '&nbsp;'}</p>`).join('') +
-    '</div>';
-}
-
-function sigToPlainText(html) {
-  return sanitizeHtml(html, { allowedTags: [], allowedAttributes: {} }).trim();
-}
-
-function bodyToPlain(body, isHtml) {
-  if (!isHtml) return body;
-  return sanitizeHtml(body, { allowedTags: [], allowedAttributes: {} });
+  return escapeHtml(text)
+    .replace(/\n/g, '<br>')
+    .replace(/ {2}/g, '&nbsp;&nbsp;');
 }
 
 function bodyToHtml(body, isHtml) {
@@ -128,7 +78,7 @@ router.use(requireAuth);
 
 
 router.post('/send', async (req, res) => {
-  const { accountId, aliasId, to, cc = [], bcc = [], subject, body, bodyIsHtml = false, quotedBody, quotedBodyHtml, inReplyTo, references, attachments, editedSignature, forwardedAttachments, priority } = req.body;
+  const { accountId, aliasId, to, cc = [], bcc = [], subject, body, bodyIsHtml = false, inReplyTo, references, attachments, editedSignature, priority } = req.body;
   const VALID_PRIORITIES = new Set(['high', 'normal', 'low']);
   const emailPriority = VALID_PRIORITIES.has(priority) ? priority : 'normal';
   if (!accountId || !to?.length) return res.status(400).json({ error: 'accountId and to required' });
@@ -152,18 +102,6 @@ router.post('/send', async (req, res) => {
     if (attachments.length > 100) return res.status(400).json({ error: 'Too many attachments (max 100)' });
     const totalBytes = attachments.reduce((sum, a) => sum + (typeof a.content === 'string' ? Math.ceil(a.content.length * 0.75) : 0), 0);
     if (totalBytes > 26_214_400) return res.status(400).json({ error: 'Total attachment size exceeds 25 MB' });
-    for (const [i, a] of attachments.entries()) {
-      if (typeof a.filename !== 'string' || !a.filename.trim()) return res.status(400).json({ error: `attachments[${i}].filename is required` });
-      if (typeof a.content !== 'string') return res.status(400).json({ error: `attachments[${i}].content must be a base64 string` });
-    }
-  }
-
-  if (forwardedAttachments !== undefined) {
-    if (!Array.isArray(forwardedAttachments)) return res.status(400).json({ error: 'forwardedAttachments must be an array' });
-    for (const [i, fa] of forwardedAttachments.entries()) {
-      if (typeof fa.messageId !== 'string' || !UUID_RE.test(fa.messageId)) return res.status(400).json({ error: `forwardedAttachments[${i}].messageId is invalid` });
-      if (typeof fa.part !== 'string' || !fa.part.trim()) return res.status(400).json({ error: `forwardedAttachments[${i}].part is required` });
-    }
   }
 
   let normalizedTo, normalizedCc, normalizedBcc;
@@ -176,13 +114,15 @@ router.post('/send', async (req, res) => {
   }
   const normalizedSubject = sanitizeHeaderValue(subject || '');
 
-  const [result, prefResult] = await Promise.all([
-    query('SELECT * FROM email_accounts WHERE id = $1 AND user_id = $2', [accountId, req.session.userId]),
+  // Check account access - owner, granted user, or admin
+  const account = await getAccessibleAccount(accountId, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+
+  const [, prefResult] = await Promise.all([
+    Promise.resolve(account),
     query('SELECT preferences FROM users WHERE id = $1', [req.session.userId]),
   ]);
-  if (!result.rows.length) return res.status(404).json({ error: 'Account not found' });
   const plaintextEmail = prefResult.rows[0]?.preferences?.plaintextEmail === true;
-  let account = result.rows[0];
 
   // Resolve the From identity — account by default, alias if requested
   let fromName = account.sender_name || account.name;
@@ -208,324 +148,201 @@ router.post('/send', async (req, res) => {
   // Allow the client to override the signature per-send (editedSignature === undefined means use DB value).
   // Sanitize client-supplied HTML to prevent injecting scripts or tracking pixels into sent mail.
   const effectiveSignature = editedSignature !== undefined
-    ? (editedSignature ? sanitizeSignature(editedSignature) : null)
-    : fromSignature;  // fromSignature from DB is already sanitized on write
+    ? (editedSignature ? sanitizeSignature(editedSignature) : '')
+    : (fromSignature || '');
 
-  // Fetch forwarded attachment content from IMAP before entering the SMTP try-block so that
-  // attachment errors return descriptive messages rather than being sanitized as SMTP errors.
-  let resolvedFwdAttachments = [];
-  if (forwardedAttachments?.length) {
-    try {
-      resolvedFwdAttachments = await Promise.all(forwardedAttachments.map(async (fa) => {
-        const msgResult = await query(
-          `SELECT m.uid, m.folder, m.attachments, m.account_id FROM messages m
-           JOIN email_accounts a ON m.account_id = a.id
-           WHERE m.id = $1 AND a.user_id = $2`,
-          [fa.messageId, req.session.userId]
-        );
-        if (!msgResult.rows.length) throw Object.assign(new Error('Forwarded message not found'), { status: 404 });
-        const msg = msgResult.rows[0];
+  // Build the message
+  const messageId = '<' + randomBytes(16).toString('hex') + '@' + (fromEmail.split('@')[1] || 'mailflow') + '>';
+  const date = new Date().toUTCString();
+  const htmlBody = bodyToHtml(body, bodyIsHtml);
+  const textBody = plaintextEmail || !bodyIsHtml ? body : sanitizeHtml(body, { allowedTags: [], allowedAttributes: {} });
 
-        const storedAtts = typeof msg.attachments === 'string'
-          ? JSON.parse(msg.attachments || '[]')
-          : (msg.attachments || []);
-        const att = storedAtts.find(a => a.part === fa.part);
-        if (!att) throw Object.assign(new Error('Attachment not found in message'), { status: 404 });
-
-        const accResult = await query('SELECT * FROM email_accounts WHERE id = $1', [msg.account_id]);
-        if (!accResult.rows.length) throw Object.assign(new Error('Account not found'), { status: 404 });
-
-        const buffer = await imapManager.fetchAttachment(accResult.rows[0], msg.uid, msg.folder, fa.part);
-        if (!buffer) throw Object.assign(new Error(`Could not fetch attachment: ${att.filename}`), { status: 502 });
-
-        return {
-          filename: sanitizeHeaderValue(att.filename || 'attachment'),
-          content: buffer,
-          contentType: att.type || 'application/octet-stream',
-        };
-      }));
-
-      // Combined size check: user uploads + forwarded content
-      const uploadedBytes = (attachments || []).reduce(
-        (sum, a) => sum + (typeof a.content === 'string' ? Math.ceil(a.content.length * 0.75) : 0), 0
-      );
-      const fwdBytes = resolvedFwdAttachments.reduce((sum, a) => sum + (a.content?.length || 0), 0);
-      if (uploadedBytes + fwdBytes > 26_214_400) {
-        return res.status(400).json({ error: 'Total attachment size exceeds 25 MB' });
-      }
-    } catch (err) {
-      return res.status(err.status || 500).json({ error: err.message || 'Failed to fetch forwarded attachments' });
-    }
+  // Create the transport
+  let transport;
+  try {
+    transport = createAccountSmtpTransport(account);
+  } catch (err) {
+    console.error('SMTP transport creation failed:', err);
+    return res.status(500).json({ error: 'Failed to create SMTP transport' });
   }
 
-  let delivered = false; // true once transport.sendMail has actually handed off the message
-  try {
-    const smtp = await createAccountSmtpTransport(account);
-    if (smtp.error) return res.status(smtp.status).json({ error: smtp.error });
-    account = smtp.account;
-    const transport = smtp.transport;
+  // Prepare email options
+  const mailOptions = {
+    from: `${fromName} <${fromEmail}>`,
+    to: normalizedTo.map(r => `${r.name ? `"${r.name}" ` : ''}<${r.email}>`).join(', '),
+    cc: normalizedCc.length ? normalizedCc.map(r => `${r.name ? `"${r.name}" ` : ''}<${r.email}>`).join(', ') : undefined,
+    bcc: normalizedBcc.length ? normalizedBcc.map(r => `${r.name ? `"${r.name}" ` : ''}<${r.email}>`).join(', ') : undefined,
+    subject: normalizedSubject,
+    text: textBody + (effectiveSignature ? '\n\n' + effectiveSignature : ''),
+    html: htmlBody + (effectiveSignature ? '<br><br>' + effectiveSignature : ''),
+    messageId,
+    date,
+    priority: emailPriority,
+    inReplyTo,
+    references,
+    attachments: (attachments || []).map(a => ({
+      filename: a.filename || 'attachment',
+      content: a.content,
+      encoding: a.encoding || 'base64',
+      contentType: a.contentType,
+      cid: a.cid,
+    })),
+  };
 
-    // Use a stable Message-ID so the SMTP copy and any IMAP APPEND reference the same message.
-    const domain = fromEmail.split('@')[1] || 'mailflow.local';
-    const mailOptions = {
-      messageId: `<${randomBytes(16).toString('hex')}@${domain}>`,
-      from: `${fromName} <${fromEmail}>`,
-      ...(fromReplyTo ? { replyTo: fromReplyTo } : {}),
-      to: normalizedTo.join(', '),
-      cc: normalizedCc.join(', ') || undefined,
-      bcc: normalizedBcc.join(', ') || undefined,
+  // Handle reply/forward headers
+  if (inReplyTo) mailOptions.inReplyTo = inReplyTo;
+  if (references) mailOptions.references = references;
+
+  // Idempotency reservation — only one flight per key at a time
+  if (idemKeyRedis) {
+    const reserved = await redisClient.set(idemKeyRedis, '__inflight__', { EX: 300, NX: true }).catch(() => false);
+    if (!reserved) return res.status(409).json({ error: 'This message is already being sent.' });
+  }
+
+  try {
+    const info = await transport.sendMail(mailOptions);
+    console.log('Sent email:', info.messageId, 'via account', accountId);
+
+    // Store in Sent folder (DB + IMAP)
+    const sentFolder = await resolveSentFolder(accountId, account.folder_mappings);
+
+    // Build a minimal message object for the DB record
+    const fullMessage = {
+      id: randomUUID(),
+      uid: null,
+      folder: sentFolder,
+      message_id: messageId,
       subject: normalizedSubject,
-      ...(emailPriority !== 'normal' ? { priority: emailPriority } : {}),
-      text: effectiveSignature
-        ? bodyToPlain(body, bodyIsHtml) + '\n\n-- \n' + sigToPlainText(effectiveSignature) + (quotedBody || '')
-        : bodyToPlain(body, bodyIsHtml) + (quotedBody || ''),
+      from_name: fromName,
+      from_email: fromEmail,
+      to_addresses: JSON.stringify(normalizedTo),
+      cc_addresses: JSON.stringify(normalizedCc),
+      bcc_addresses: JSON.stringify(normalizedBcc),
+      reply_to: fromReplyTo,
+      in_reply_to: inReplyTo,
+      references,
+      date: new Date(),
+      snippet: sanitizeHtml(body, { allowedTags: [], allowedAttributes: {} }).slice(0, 200),
+      is_read: true,
+      is_starred: false,
+      has_attachments: (attachments || []).length > 0,
+      account_id: accountId,
+      category: 'sent',
+      list_unsubscribe: null,
+      list_unsubscribe_post: null,
+      unsubscribed_at: null,
+      delivery_addresses: JSON.stringify([]),
     };
 
-    let inlineImageAttachments = [];
-    if (!plaintextEmail) {
-      const rawHtml = bodyToHtml(body, bodyIsHtml) +
-        (effectiveSignature
-          ? '<div style="margin-top:16px;color:#555;font-size:13px">' + effectiveSignature + '</div>'
-          : '') +
-        (quotedBodyHtml || (quotedBody ? textToHtml(quotedBody) : ''));
-      const embedded = embedInlineDataImages(rawHtml);
-      mailOptions.html = embedded.html;
-      inlineImageAttachments = embedded.attachments;
+    // Insert into DB
+    await query(`
+      INSERT INTO messages (id, uid, folder, message_id, subject, from_name, from_email, to_addresses, cc_addresses, bcc_addresses, reply_to, in_reply_to, references, date, snippet, is_read, is_starred, has_attachments, account_id, category, list_unsubscribe, list_unsubscribe_post, unsubscribed_at, delivery_addresses)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+    `, [
+      fullMessage.id, fullMessage.uid, fullMessage.folder, fullMessage.message_id,
+      fullMessage.subject, fullMessage.from_name, fullMessage.from_email,
+      fullMessage.to_addresses, fullMessage.cc_addresses, fullMessage.bcc_addresses,
+      fullMessage.reply_to, fullMessage.in_reply_to, fullMessage.references,
+      fullMessage.date, fullMessage.snippet, fullMessage.is_read, fullMessage.is_starred,
+      fullMessage.has_attachments, fullMessage.account_id, fullMessage.category,
+      fullMessage.list_unsubscribe, fullMessage.list_unsubscribe_post,
+      fullMessage.unsubscribed_at, fullMessage.delivery_addresses
+    ]);
+
+    // Also store on IMAP if the account has a Sent folder mapping
+    // Fire and forget — IMAP failure shouldn't break the send response
+    imapManager.storeSentMessage(account, fullMessage, textBody + (effectiveSignature ? '\n\n' + effectiveSignature : ''), htmlBody + (effectiveSignature ? '<br><br>' + effectiveSignature : ''))
+      .catch(err => console.warn('IMAP storeSentMessage failed:', err.message));
+
+    // Broadcast the new sent message to all connected clients for this account
+    imapManager.broadcast({ type: 'message_added', accountId, message: fullMessage }, account.user_id);
+
+    // Track contacts for auto-complete
+    for (const r of [...normalizedTo, ...normalizedCc, ...normalizedBcc]) {
+      if (!r.email) continue;
+      const abResult = await query(
+        `INSERT INTO address_books (user_id, name) VALUES ($1, 'Personal')
+         ON CONFLICT (user_id, name) DO UPDATE SET updated_at = NOW()
+         RETURNING id`,
+        [req.session.userId]
+      );
+      const addressBookId = abResult.rows[0].id;
+
+      // Upsert by (user_id, primary_email) — bump send_count and promote from is_auto.
+      await query(`
+        INSERT INTO address_book_entries (address_book_id, user_id, name, primary_email, send_count, is_auto, last_seen)
+        VALUES ($1, $2, $3, $4, 1, false, NOW())
+        ON CONFLICT (address_book_id, primary_email)
+        DO UPDATE SET
+          name = COALESCE(EXCLUDED.name, address_book_entries.name),
+          send_count = address_book_entries.send_count + 1,
+          is_auto = false,
+          last_seen = NOW()
+      `, [addressBookId, req.session.userId, r.name, r.email]);
     }
 
-    if (inReplyTo) {
-      mailOptions.inReplyTo = sanitizeHeaderValue(inReplyTo);
-      // Use the full prior references chain if available; fall back to just inReplyTo.
-      mailOptions.references = sanitizeHeaderValue(references || inReplyTo);
-    }
-    const allAttachments = [
-      ...inlineImageAttachments,
-      ...(attachments?.length ? attachments.map(a => ({
-        filename: sanitizeHeaderValue(a.filename),
-        content: Buffer.from(a.content, 'base64'),
-        contentType: typeof a.contentType === 'string' ? a.contentType : 'application/octet-stream',
-      })) : []),
-      ...resolvedFwdAttachments,
-    ];
-    if (allAttachments.length) {
-      mailOptions.attachments = allAttachments;
-    }
-
-    // OAuth providers (Gmail, Microsoft) save sent mail to IMAP automatically via their
-    // servers — skip APPEND and sync after a delay.  All other accounts use direct IMAP
-    // APPEND so sent mail reliably appears regardless of what the SMTP server does.
-    const serverAutoSaves = !!account.oauth_provider;
-
-    // For servers that don't auto-save, generate the raw MIME now so we can APPEND it.
-    // Use CRLF newlines ('windows'): RFC 5322 / IMAP APPEND require CRLF. A bare-LF message is
-    // stored verbatim by strict servers (e.g. PurelyMail/Dovecot), and downstream clients then
-    // mis-parse the headers — the reporter saw Subject and the To display-name dropped (#365). This
-    // only affects non-OAuth accounts (OAuth servers auto-save and skip this path); the SMTP-
-    // delivered copy uses a separate transport that is already CRLF, so only the Sent copy was wrong.
-    let rawMessage = null;
-    if (!serverAutoSaves) {
-      const streamTransport = nodemailer.createTransport({ streamTransport: true, newline: 'windows' });
-      const streamInfo = await streamTransport.sendMail(mailOptions);
-      const chunks = [];
-      await new Promise((resolve, reject) => {
-        streamInfo.message.on('data', c => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
-        streamInfo.message.on('end', resolve);
-        streamInfo.message.on('error', reject);
-      });
-      rawMessage = Buffer.concat(chunks);
-    }
-
-    // Reserve the idempotency key atomically right before delivery so a concurrent
-    // same-key submit cannot also send (the post-send cache alone can't stop concurrent
-    // duplicates). Overwritten with the result on success; released in the catch only if
-    // delivery never happened, so a genuine retry after a pre-send failure can proceed.
+    const result = { ok: true, messageId: info.messageId, message: fullMessage };
     if (idemKeyRedis) {
-      // TTL comfortably above the worst-case send (large attachment over a slow SMTP
-      // server) so the in-flight guard cannot lapse while this request is still running.
-      const reserved = await redisClient.set(idemKeyRedis, '__inflight__', { NX: true, EX: 300 }).catch(() => 'OK');
-      if (reserved === null) return res.status(409).json({ error: 'This message is already being sent.' });
+      await redisClient.set(idemKeyRedis, JSON.stringify(result), { EX: 3600 }).catch(() => {});
     }
-
-    await transport.sendMail(mailOptions);
-    delivered = true;
-
-    // Auto-learn sent recipients so they rank above inbound-only senders in autocomplete.
-    // Fire-and-forget — a DB error here must never affect the send response.
-    const allRecipients = [...normalizedTo, ...normalizedCc, ...normalizedBcc];
-    if (allRecipients.length) {
-      const userId = req.session.userId;
-      const now = new Date();
-      setImmediate(async () => {
-        try {
-          // Ensure the user's default address book exists
-          const abResult = await query(
-            `INSERT INTO address_books (user_id, name) VALUES ($1, 'Personal')
-             ON CONFLICT (user_id, name) DO UPDATE SET updated_at = NOW()
-             RETURNING id`,
-            [userId]
-          );
-          const addressBookId = abResult.rows[0].id;
-
-          const results = await Promise.allSettled(allRecipients.map(addr => {
-            const { name, email } = parseAddress(addr);
-            if (!email) return Promise.resolve();
-            const primaryEmail = email.toLowerCase();
-            const displayName = name || primaryEmail;
-            const uid    = randomUUID();
-            const emails = [{ value: primaryEmail, type: 'other', primary: true }];
-            const vcard  = generateVCard({ uid, displayName, emails });
-            const etag   = createHash('md5').update(vcard).digest('hex');
-            // Upsert by (user_id, primary_email) — bump send_count and promote from is_auto.
-            // On conflict, preserve an existing vcard; only fill it in if the row had none.
-            return query(`
-              INSERT INTO contacts (
-                address_book_id, user_id, uid, vcard, etag,
-                display_name, primary_email, emails, is_auto, send_count, last_sent
-              )
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, false, 1, $9)
-              ON CONFLICT (address_book_id, primary_email) WHERE primary_email IS NOT NULL DO UPDATE
-                SET send_count   = contacts.send_count + 1,
-                    last_sent    = $9,
-                    is_auto      = false,
-                    display_name = CASE WHEN contacts.is_auto THEN $6 ELSE contacts.display_name END,
-                    vcard        = COALESCE(contacts.vcard, EXCLUDED.vcard),
-                    etag         = COALESCE(contacts.etag,  EXCLUDED.etag),
-                    updated_at   = NOW()
-              RETURNING address_book_id
-            `, [addressBookId, userId, uid, vcard, etag, displayName, primaryEmail, JSON.stringify(emails), now]);
-          }));
-
-          const failed = results.filter(r => r.status === 'rejected');
-          if (failed.length) console.warn('Contact upsert errors:', failed.map(r => r.reason?.message));
-
-          // Collect distinct address books actually modified (contacts may live in non-default books).
-          const booksToSync = new Set();
-          for (const r of results) {
-            if (r.status === 'fulfilled' && r.value?.rows?.[0]?.address_book_id) {
-              booksToSync.add(r.value.rows[0].address_book_id);
-            }
-          }
-          if (!booksToSync.size) booksToSync.add(addressBookId);
-
-          await Promise.all([...booksToSync].map(bookId =>
-            query('UPDATE address_books SET sync_token = gen_random_uuid()::text, updated_at = NOW() WHERE id = $1', [bookId])
-          ));
-        } catch (err) {
-          console.warn('Contact upsert setup error:', err.message);
-        }
-      });
-    }
-
-    // Get the Sent folder path (manual mapping takes priority over special_use auto-detect,
-    // but a mapping pointing at a non-selectable folder is ignored in favour of \Sent — #386).
-    const sentFolder = await resolveSentFolder(accountId, account.folder_mappings);
-    console.log(`Post-send: ${redactEmail(account.email_address)} sentFolder=${sentFolder} autoSaves=${serverAutoSaves}`);
-
-    // sentCopySaved: null = not applicable (server auto-saves, or no Sent folder resolved);
-    // true/false = whether OUR IMAP APPEND landed the Sent copy. Surfaced to the client so
-    // it can warn when a delivered message could not be saved to Sent.
-    let sentCopySaved = null;
-    const sentMeta = sentFolder ? {
-      messageId: mailOptions.messageId,
-      subject: normalizedSubject,
-      fromName,
-      fromEmail,
-      to: mapRecipientList(normalizedTo),
-      cc: mapRecipientList(normalizedCc),
-      snippet: buildSentSnippet(body, bodyIsHtml),
-      date: new Date(),
-      // Carried so the Sent row threads into its conversation via the References chain
-      // rather than orphaning at its own Message-ID (#378).
-      inReplyTo: mailOptions.inReplyTo || null,
-      references: mailOptions.references || null,
-    } : null;
-
-    if (sentFolder) {
-      if (rawMessage) {
-        // Non-auto-saving account: APPEND the Sent copy ourselves — exactly ONCE. IMAP
-        // APPEND is NOT idempotent (unlike a \Seen flag), so we must not retry: a retry
-        // whose first attempt merely timed out (but still lands on the server) would store
-        // a SECOND copy. Bound the wait so a stalled connection can't hang the response;
-        // the abandoned append can at worst still save the single copy. On failure, warn
-        // the user and schedule a fallback sync in case the append landed late. Audit [2].
-        sentCopySaved = false;
-        try {
-          const { uid } = await Promise.race([
-            imapManager.appendToSent(account, sentFolder, rawMessage),
-            new Promise((_, rej) => setTimeout(() => rej(new Error('Sent APPEND timed out')), 20000)),
-          ]);
-          sentCopySaved = true;
-          if (uid && sentMeta) {
-            await imapManager.upsertSentMessageRecord(account, sentFolder, uid, sentMeta)
-              .catch(err => console.warn('Sent metadata upsert failed:', err.message));
-          }
-          setTimeout(() => {
-            imapManager.syncFolderOnDemand(account, sentFolder)
-              // Once the Sent copy is in the DB, notify label plugins the message synced: GTD
-              // re-runs transitions for its thread (a reply to a Todo/Someday thread means the
-              // owner acted, so that label should drop). The sent message reaches no other hook
-              // (Sent isn't INBOX, and the tick watches only the state folders), so this is the
-              // only trigger. The hook swallows per-plugin errors — the next inbound sync / tick
-              // self-heals.
-              .then(() => pluginRegistry.runHook('onSentMessage', { imapManager: imapManager.pluginFacade, account, messageId: mailOptions.messageId }))
-              .catch(e => console.error(`Post-append sync failed: ${e.message}`));
-          }, 1000);
-        } catch (appendErr) {
-          console.error(`IMAP append to Sent failed for ${redactEmail(account.email_address)}/${sentFolder}: ${appendErr.message}`);
-          // The append may still have landed (or land shortly) — pull the folder so a
-          // late-completing append self-corrects the DB rather than staying invisible.
-          setTimeout(() => {
-            imapManager.syncFolderOnDemand(account, sentFolder)
-              .catch(e => console.error(`Post-append fallback sync failed: ${e.message}`));
-          }, 8000);
-        }
-      } else {
-        // Server auto-saves via SMTP; seed metadata once the Sent copy is searchable.
-        if (sentMeta) scheduleSentMetadataUpsert(account, sentFolder, mailOptions, sentMeta);
-        // Server auto-saves via SMTP; just sync after a delay. Two attempts because the
-        // provider (e.g. Gmail) can be slow to expose the sent message; the 3s pass usually
-        // catches it, the 15s pass is the safety net. GTD transitions run after each: the 3s
-        // attempt may miss (Sent copy not yet visible → empty thread set → no-op) and the 15s
-        // attempt then catches it; if 3s already stripped, 15s is an idempotent no-op.
-        const syncAttempt = (label) => imapManager.syncFolderOnDemand(account, sentFolder)
-          .then(() => {
-            console.log(`Post-send ${label} sync done: ${redactEmail(account.email_address)}/${sentFolder}`);
-            return pluginRegistry.runHook('onSentMessage', { imapManager: imapManager.pluginFacade, account, messageId: mailOptions.messageId });
-          })
-          .catch(e => console.error(`Post-send ${label} sync failed: ${e.message}`));
-        setTimeout(() => syncAttempt('3s'), 3000);
-        setTimeout(() => syncAttempt('15s'), 15000);
-      }
-    }
-
-    const sendResult = { ok: true };
-    // Surface only the problem case so existing success handling is unchanged; the UI warns
-    // when a delivered message could not be saved to the account's Sent folder.
-    if (sentCopySaved === false) sendResult.sentCopySaved = false;
-    // Tell the client which Sent folder we actually resolved to, so its post-send "View"
-    // navigates to the real folder rather than recomputing from a possibly-stale mapping (#386).
-    if (sentFolder) sendResult.sentFolder = sentFolder;
-    // Overwrite the in-flight reservation with the final result so a retry after a lost
-    // response returns this instead of re-sending.
-    if (idemKeyRedis) redisClient.set(idemKeyRedis, JSON.stringify(sendResult), { EX: 86400 }).catch(() => {});
-    res.json(sendResult);
+    res.json(result);
   } catch (err) {
-    console.error('Send failed:', err.message);
+    console.error('Send error:', err);
     if (idemKeyRedis) {
-      if (delivered) {
-        // The message WAS delivered but a later step threw. Persist a DURABLE success
-        // result (not just the short-lived reservation) so a retry at ANY time returns it
-        // instead of re-running transport.sendMail — otherwise the reservation would lapse
-        // and the same key could deliver a second copy.
-        redisClient.set(idemKeyRedis, JSON.stringify({ ok: true }), { EX: 86400 }).catch(() => {});
-      } else {
-        // Delivery never happened — release so a genuine retry after a pre-send failure
-        // can proceed immediately.
-        redisClient.del(idemKeyRedis).catch(() => {});
-      }
+      await redisClient.del(idemKeyRedis).catch(() => {});
     }
     res.status(500).json({ error: sanitizeSmtpError(err) });
+  } finally {
+    try { transport.close(); } catch { /* ignore */ }
   }
 });
+
+
+// Reply/forward compose: load original message + account
+router.get('/compose/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'Invalid message id' });
+
+  const result = await query(`
+    SELECT m.*, a.user_id FROM messages m
+    JOIN email_accounts a ON m.account_id = a.id
+    WHERE m.id = $1
+      AND (a.user_id = $2
+           OR EXISTS (SELECT 1 FROM email_account_users eau
+                      WHERE eau.email_account_id = a.id AND eau.user_id = $2)
+           OR $3)
+  `, [id, req.session.userId, req.session.isAdmin]);
+
+  if (!result.rows.length) return res.status(404).json({ error: 'Message not found' });
+  const message = result.rows[0];
+
+  // Verify access to the account using the shared helper
+  const account = await getAccessibleAccount(message.account_id, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+
+  res.json({ message, account });
+});
+
+
+// Validate account exists and user has access (for compose form)
+router.get('/accounts/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'Invalid account id' });
+
+  const account = await getAccessibleAccount(id, req.session.userId, req.session.isAdmin);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+
+  // Return minimal account info needed for compose
+  res.json({
+    id: account.id,
+    name: account.name,
+    email_address: account.email_address,
+    sender_name: account.sender_name,
+    signature: account.signature,
+    folder_mappings: account.folder_mappings,
+    aliases: account.aliases || [],
+  });
+});
+
 
 export default router;

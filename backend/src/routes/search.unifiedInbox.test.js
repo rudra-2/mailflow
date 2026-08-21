@@ -1,9 +1,17 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/db.js', () => ({ query: vi.fn() }));
+vi.mock('../services/accountAccess.js', () => ({
+  getUserAccessibleAccountIds: vi.fn(async (userId, isAdmin) => {
+    if (isAdmin) {
+      return ['included', 'excluded', 'legacy', 'admin-only'];
+    }
+    return ['included', 'legacy'];
+  }),
+}));
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (req, _res, next) => {
-    req.session = { userId: 'user-1' };
+    req.session = { userId: 'user-1', isAdmin: false };
     next();
   },
 }));
@@ -39,30 +47,21 @@ describe('GET /api/search unified account scope', () => {
 
   it('searches only opted-in accounts when no account is selected', async () => {
     query
-      .mockResolvedValueOnce({
-        rows: [
-          { id: 'included', include_in_unified_inbox: true },
-          { id: 'excluded', include_in_unified_inbox: false },
-        ],
-      })
       .mockResolvedValueOnce({ rows: [] });
 
     const response = await fetch(`${base}/api/search?q=invoice`);
 
     expect(response.status).toBe(200);
-    expect(query.mock.calls[1][1][0]).toEqual(['included']);
+    expect(query.mock.calls[0][1][0]).toEqual(['included', 'legacy']);
   });
 
-  it('keeps an opted-out account searchable when explicitly selected', async () => {
+  it('falls back to unified scope for an account the user does not have access to', async () => {
     query
-      .mockResolvedValueOnce({
-        rows: [{ id: 'excluded', include_in_unified_inbox: false }],
-      })
       .mockResolvedValueOnce({ rows: [] });
 
     const response = await fetch(`${base}/api/search?q=invoice&accountId=excluded`);
 
     expect(response.status).toBe(200);
-    expect(query.mock.calls[1][1][0]).toEqual(['excluded']);
+    expect(query.mock.calls[0][1][0]).toEqual(['included', 'legacy']);
   });
 });
