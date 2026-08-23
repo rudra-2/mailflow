@@ -160,7 +160,11 @@ router.post('/send', async (req, res) => {
   // Create the transport
   let transport;
   try {
-    transport = createAccountSmtpTransport(account);
+    const transportResult = await createAccountSmtpTransport(account);
+    if (transportResult.error) {
+      return res.status(transportResult.status || 500).json({ error: transportResult.error });
+    }
+    transport = transportResult.transport;
   } catch (err) {
     console.error('SMTP transport creation failed:', err);
     return res.status(500).json({ error: 'Failed to create SMTP transport' });
@@ -206,10 +210,48 @@ router.post('/send', async (req, res) => {
     // Store in Sent folder (DB + IMAP)
     const sentFolder = await resolveSentFolder(accountId, account.folder_mappings);
 
-    // Build a minimal message object for the DB record
+    // Build raw message for IMAP APPEND (similar to draft.js)
+    const rawMessage = [
+      `Message-ID: <${messageId}>`,
+      `Date: ${new Date().toUTCString()}`,
+      `From: ${fromName ? `${fromName} <${fromEmail}>` : fromEmail}`,
+      `To: ${normalizedTo.map(r => r.name ? `${r.name} <${r.email}>` : r.email).join(', ')}`,
+      ...(normalizedCc.length ? [`Cc: ${normalizedCc.map(r => r.name ? `${r.name} <${r.email}>` : r.email).join(', ')}`] : []),
+      `Subject: ${normalizedSubject}`,
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/alternative; boundary="MAILFLOW_BOUNDARY"',
+      '',
+      '--MAILFLOW_BOUNDARY',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      textBody + (effectiveSignature ? '\n\n' + effectiveSignature : ''),
+      '',
+      '--MAILFLOW_BOUNDARY',
+      'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      htmlBody + (effectiveSignature ? '<br><br>' + effectiveSignature : ''),
+      '',
+      '--MAILFLOW_BOUNDARY--',
+      ''
+    ].join('\r\n');
+
+    // APPEND to IMAP Sent folder first to get a valid UID
+    let appendUid = null;
+    try {
+      const appendResult = await imapManager.appendToFolder(account, sentFolder, rawMessage, ['\\Seen']);
+      appendUid = appendResult.uid;
+      console.log(`Appended sent message to IMAP ${sentFolder} uid=${appendUid}`);
+    } catch (appendErr) {
+      console.warn('IMAP append to Sent folder failed:', appendErr.message);
+      // Continue anyway - we'll still store in DB
+    }
+
+    // Build a minimal message object for the DB record (use UID from IMAP if available)
     const fullMessage = {
       id: randomUUID(),
-      uid: null,
+      uid: appendUid,
       folder: sentFolder,
       message_id: messageId,
       subject: normalizedSubject,
@@ -234,9 +276,9 @@ router.post('/send', async (req, res) => {
       delivery_addresses: JSON.stringify([]),
     };
 
-    // Insert into DB
+    // Insert into DB (note: column is 'thread_references' not 'references')
     await query(`
-      INSERT INTO messages (id, uid, folder, message_id, subject, from_name, from_email, to_addresses, cc_addresses, bcc_addresses, reply_to, in_reply_to, references, date, snippet, is_read, is_starred, has_attachments, account_id, category, list_unsubscribe, list_unsubscribe_post, unsubscribed_at, delivery_addresses)
+      INSERT INTO messages (id, uid, folder, message_id, subject, from_name, from_email, to_addresses, cc_addresses, bcc_addresses, reply_to, in_reply_to, thread_references, date, snippet, is_read, is_starred, has_attachments, account_id, category, list_unsubscribe, list_unsubscribe_post, unsubscribed_at, delivery_addresses)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
     `, [
       fullMessage.id, fullMessage.uid, fullMessage.folder, fullMessage.message_id,
@@ -249,10 +291,22 @@ router.post('/send', async (req, res) => {
       fullMessage.unsubscribed_at, fullMessage.delivery_addresses
     ]);
 
-    // Also store on IMAP if the account has a Sent folder mapping
+    // Also call upsertSentMessageRecord to handle threading properly
     // Fire and forget — IMAP failure shouldn't break the send response
-    imapManager.storeSentMessage(account, fullMessage, textBody + (effectiveSignature ? '\n\n' + effectiveSignature : ''), htmlBody + (effectiveSignature ? '<br><br>' + effectiveSignature : ''))
-      .catch(err => console.warn('IMAP storeSentMessage failed:', err.message));
+    if (appendUid) {
+      imapManager.upsertSentMessageRecord(account, sentFolder, appendUid, {
+        messageId: fullMessage.message_id,
+        subject: fullMessage.subject,
+        fromName: fullMessage.from_name,
+        fromEmail: fullMessage.from_email,
+        to: normalizedTo.map(r => r.email),
+        cc: normalizedCc.map(r => r.email),
+        snippet: fullMessage.snippet,
+        date: fullMessage.date,
+        inReplyTo: fullMessage.in_reply_to,
+        references: fullMessage.references,
+      }).catch(err => console.warn('IMAP upsertSentMessageRecord failed:', err.message));
+    }
 
     // Broadcast the new sent message to all connected clients for this account
     imapManager.broadcast({ type: 'message_added', accountId, message: fullMessage }, account.user_id);
@@ -268,17 +322,21 @@ router.post('/send', async (req, res) => {
       );
       const addressBookId = abResult.rows[0].id;
 
-      // Upsert by (user_id, primary_email) — bump send_count and promote from is_auto.
+      const email = r.email.toLowerCase();
+      const displayName = r.name || r.email;
+      const emailsJson = JSON.stringify([{ value: email, type: 'other', primary: true }]);
+
+      // Upsert by (address_book_id, primary_email) — bump send_count and promote from is_auto.
       await query(`
-        INSERT INTO address_book_entries (address_book_id, user_id, name, primary_email, send_count, is_auto, last_seen)
-        VALUES ($1, $2, $3, $4, 1, false, NOW())
+        INSERT INTO contacts (address_book_id, user_id, uid, display_name, primary_email, emails, is_auto, send_count, last_sent)
+        VALUES ($1, $2, gen_random_uuid()::text, $3::text, $4::text, $5::jsonb, false::boolean, 1::int, NOW())
         ON CONFLICT (address_book_id, primary_email)
         DO UPDATE SET
-          name = COALESCE(EXCLUDED.name, address_book_entries.name),
-          send_count = address_book_entries.send_count + 1,
+          display_name = COALESCE(EXCLUDED.display_name, contacts.display_name),
+          send_count = contacts.send_count + 1,
           is_auto = false,
-          last_seen = NOW()
-      `, [addressBookId, req.session.userId, r.name, r.email]);
+          last_sent = NOW()
+      `, [addressBookId, req.session.userId, displayName, email, emailsJson]);
     }
 
     const result = { ok: true, messageId: info.messageId, message: fullMessage };

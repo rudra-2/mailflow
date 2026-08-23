@@ -87,10 +87,15 @@ router.get('/accounts/:id/users', async (req, res) => {
     }
 
     const users = await getAccountUsers(id);
-    // Also get all users for the selection UI
+    // Also get all users for the selection UI - include name and email fields for frontend
     const allUsersResult = await query('SELECT id, username, display_name, is_admin FROM users ORDER BY username');
+    const allUsers = allUsersResult.rows.map(u => ({
+      ...u,
+      name: u.display_name || u.username,
+      email: u.username
+    }));
 
-    res.json({ users, allUsers: allUsersResult.rows });
+    res.json({ users, allUsers });
   } catch (err) {
     console.error('GET /admin/accounts/:id/users error:', err.message);
     res.status(500).json({ error: 'Failed to fetch account users' });

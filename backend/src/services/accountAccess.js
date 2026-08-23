@@ -46,26 +46,48 @@ export async function getUserAccessibleAccountIds(userId, isAdmin = false) {
   }
 
   const result = await query(
-    'SELECT email_account_id FROM email_account_users WHERE user_id = $1',
+    `SELECT DISTINCT ea.id FROM email_accounts ea
+     LEFT JOIN email_account_users eau ON ea.id = eau.email_account_id AND eau.user_id = $1
+     WHERE ea.enabled = true
+       AND (eau.user_id IS NOT NULL OR ea.user_id = $1)`,
     [userId]
   );
-  return result.rows.map(row => row.email_account_id);
+  return result.rows.map(row => row.id);
 }
 
 /**
- * Get users who have access to a specific email account
+ * Get users who have access to a specific email account (including owner)
  */
 export async function getAccountUsers(accountId) {
   const result = await query(
     `SELECT u.id, u.username, u.display_name, u.is_admin, u.created_at,
-            eau.created_at as granted_at
-     FROM email_account_users eau
-     JOIN users u ON u.id = eau.user_id
-     WHERE eau.email_account_id = $1
+            eau.created_at as granted_at,
+            ea.user_id as owner_id
+     FROM email_accounts ea
+     LEFT JOIN email_account_users eau ON eau.email_account_id = ea.id
+     LEFT JOIN users u ON u.id = eau.user_id OR u.id = ea.user_id
+     WHERE ea.id = $1
+       AND u.id IS NOT NULL
      ORDER BY u.username`,
     [accountId]
   );
-  return result.rows;
+
+  // Deduplicate by user id (owner might also be in email_account_users)
+  const seen = new Set();
+  const users = [];
+  for (const row of result.rows) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      users.push({
+        ...row,
+        name: row.display_name || row.username,
+        email: row.username,
+        hasAccess: true,
+        isOwner: row.id === row.owner_id
+      });
+    }
+  }
+  return users;
 }
 
 /**

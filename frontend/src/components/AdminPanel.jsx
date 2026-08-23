@@ -967,7 +967,17 @@ function AccountsTab() {
                       disabled={isOwner || accessSaving}
                       onChange={e => {
                         if (isOwner) return;
-                        setAccessUsers(prev => prev.map(u => u.id === user.id ? { ...u, hasAccess: e.target.checked } : u));
+                        const newChecked = e.target.checked;
+                        setAccessUsers(prev => {
+                          const existing = prev.find(u => u.id === user.id);
+                          if (existing) {
+                            // Update existing entry
+                            return prev.map(u => u.id === user.id ? { ...u, hasAccess: newChecked } : u);
+                          } else {
+                            // Add new entry for user who didn't have access before
+                            return [...prev, { id: user.id, hasAccess: newChecked, isOwner: false, name: user.name, email: user.email }];
+                          }
+                        });
                       }}
                       style={{
                         width: 18, height: 18, accentColor: 'var(--accent)', cursor: isOwner || accessSaving ? 'not-allowed' : 'pointer',
