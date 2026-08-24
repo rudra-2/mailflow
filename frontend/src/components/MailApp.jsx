@@ -257,7 +257,7 @@ export default function MailApp() {
 
   // Push a history entry when an email is opened on mobile so that the browser's
   // native back gesture (iOS swipe, Android back button) pops an in-app state
-  // instead of leaving MailFlow entirely.
+  // instead of leaving Fast Owl Mail entirely.
   const prevMessageIdRef = useRef(selectedMessageId);
   const selectedMessageIdRef = useRef(selectedMessageId);
   useEffect(() => { selectedMessageIdRef.current = selectedMessageId; }, [selectedMessageId]);
@@ -267,7 +267,7 @@ export default function MailApp() {
     const prev = prevMessageIdRef.current;
     prevMessageIdRef.current = selectedMessageId;
     if (selectedMessageId && !prev) {
-      history.pushState({ mailflow: 'message' }, '', '/');
+      history.pushState({ fastowl: 'message' }, '', '/');
     }
   }, [isMobile, selectedMessageId]);
 
@@ -277,8 +277,8 @@ export default function MailApp() {
     // startup so there is always at least one history entry above the baseline.
     // The handler re-pushes it after every popstate so back swipes always land
     // inside the app rather than exiting the PWA and showing a blank Safari page.
-    if (window.navigator.standalone && history.state?.mailflow !== 'guard') {
-      history.pushState({ mailflow: 'guard' }, '', '/');
+    if (window.navigator.standalone && history.state?.fastowl !== 'guard') {
+      history.pushState({ fastowl: 'guard' }, '', '/');
     }
     const handler = (event) => {
       if (selectedMessageIdRef.current) setSelectedMessage(null);
@@ -465,7 +465,7 @@ export default function MailApp() {
     const tabCount = selectedAccountId
       ? (unreadCounts.byAccount[selectedAccountId] ?? 0)
       : total;
-    document.title = 'MailFlow';
+    document.title = 'Fast Owl Mail';
     updateFaviconBadge(showFaviconBadge ? tabCount : 0);
     // App-icon badge always reflects total unread across all accounts so that
     // selecting a zero-unread account never clears the home screen badge.
@@ -473,7 +473,7 @@ export default function MailApp() {
       if (showAppBadge && total > 0) navigator.setAppBadge(total).catch(() => {});
       else navigator.clearAppBadge().catch(() => {});
     }
-    window.mailflowNative?.badges?.setUnreadCount?.(total).catch(() => {});
+    window.fastowlNative?.badges?.setUnreadCount?.(total).catch(() => {});
   }, [unreadCounts, selectedAccountId, showAppBadge, showFaviconBadge]);
 
   // ── Global keyboard shortcut listener ──────────────────────────────────────

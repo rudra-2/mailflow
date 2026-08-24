@@ -1080,7 +1080,7 @@ export default function MessageList() {
             fetch('/api/mail/messages/bulk-delete', {
               method: 'POST',
               credentials: 'include',
-              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MailFlow' },
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Fast Owl Mail' },
               body: JSON.stringify({ ids: deleteIds }),
               keepalive: true,
             });
@@ -1088,7 +1088,7 @@ export default function MessageList() {
             fetch(`/api/mail/messages/${deleteIds[0]}`, {
               method: 'DELETE',
               credentials: 'include',
-              headers: { 'X-Requested-With': 'MailFlow' },
+              headers: { 'X-Requested-With': 'Fast Owl Mail' },
               keepalive: true,
             });
           }

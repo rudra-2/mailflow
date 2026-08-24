@@ -1,19 +1,5 @@
-// Shared MailFlow logo mark — used in Sidebar and LoginPage.
-// Reads the *effective* accent hex (theme value, or a custom-CSS override of
-// --accent) so the SVG colour matches var(--accent) without relying on CSS
-// variable resolution inside SVG, and updates on theme AND custom-CSS changes.
-import { useState, useEffect } from 'react';
-import { getEffectiveAccent, subscribeAccent } from '../themes.js';
-
+// Shared Fast Owl Mail logo mark — used in Sidebar and LoginPage.
 export default function LogoMark({ size = 32 }) {
-  const [accent, setAccent] = useState(getEffectiveAccent);
-  useEffect(() => {
-    // Re-sync in case the accent changed between render and this effect, then
-    // subscribe for future theme/custom-CSS changes (cleanup unsubscribes).
-    setAccent(getEffectiveAccent());
-    return subscribeAccent(setAccent);
-  }, []);
-
   const id = `lm_${size}`;
   return (
     <svg
@@ -24,24 +10,26 @@ export default function LogoMark({ size = 32 }) {
       style={{ flexShrink: 0 }}
     >
       <defs>
-        {/* Tonal overlay: white top-left → dark bottom-right for depth */}
-        <linearGradient id={`tonal_${id}`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%"   stopColor="rgba(255,255,255,0.22)"/>
-          <stop offset="100%" stopColor="rgba(0,0,0,0.28)"/>
+        <linearGradient id="linear-gradient-bg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#9b82ff"/>
+          <stop offset="100%" stop-color="#5340d6"/>
         </linearGradient>
-        {/* Top-gloss highlight */}
-        <linearGradient id={`sh_${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%"   stopColor="rgba(255,255,255,0.14)"/>
-          <stop offset="100%" stopColor="rgba(255,255,255,0)"/>
-        </linearGradient>
-        <clipPath id={`ec_${id}`}>
-          <rect x="5" y="10.5" width="22" height="15" rx="2.5"/>
-        </clipPath>
       </defs>
 
-      {/* Background — accent hex passed directly, re-renders when theme changes */}
-      <rect width="32" height="32" rx="7.5" fill={accent}/>
-      {/* Tonal gradient overlay for depth */}
+      {/* Background — accent gradient */}
+      <circle cx="16" cy="16" r="15.5" fill="url(#linear-gradient-bg)"/>
+      {/* Owl head/body */}
+      <ellipse cx="16" cy="19" rx="12" ry="11" fill="#fefefe"/>
+      {/* Left eye */}
+      <circle cx="11" cy="16" r="3" fill="#5340d6"/>
+      <circle cx="11" cy="15" r="1.2" fill="#fff"/>
+      {/* Right eye */}
+      <circle cx="21" cy="16" r="3" fill="#5340d6"/>
+      <circle cx="21" cy="15" r="1.2" fill="#fff"/>
+      {/* Beak */}
+      <path d="M16 20 L14 24 L18 24 Z" fill="#5340d6"/>
+      {/* Wings hint */}
+      <path d="M6 22 Q10 20 16 24 Q22 20 26 22" fill="#5340d6" opacity="0.3"/>
       <rect width="32" height="32" rx="7.5" fill={`url(#tonal_${id})`}/>
       {/* Top-gloss highlight */}
       <rect width="32" height="16" rx="7.5" fill={`url(#sh_${id})`}/>

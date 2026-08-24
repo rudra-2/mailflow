@@ -7,12 +7,11 @@ const iconDir = path.join(rootDir, 'packages', 'electron', 'icons');
 
 const pngBySize = new Map(
   [32, 72, 96, 128, 144, 152, 192, 384, 512]
-    .map((size) => [size, path.join(publicDir, `icon-${size}.png`)])
-    .filter(([, file]) => fs.existsSync(file))
+    .map((size) => [size, path.join(publicDir, 'fastowl-logo.png')])
 );
 
-if (!pngBySize.has(512)) {
-  throw new Error('Expected frontend/public/icon-512.png to exist.');
+if (!fs.existsSync(path.join(publicDir, 'fastowl-logo.png'))) {
+  throw new Error('Expected frontend/public/fastowl-logo.png to exist.');
 }
 
 fs.mkdirSync(iconDir, { recursive: true });

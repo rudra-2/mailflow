@@ -117,8 +117,18 @@ export async function revokeAccountAccess(accountId, userId) {
 
 /**
  * Set the full list of users who have access to an account (replaces existing)
+ * Always ensures the account owner retains access.
  */
 export async function setAccountUsers(accountId, userIds) {
+  // Get the account owner to ensure they always have access
+  const ownerResult = await query('SELECT user_id FROM email_accounts WHERE id = $1', [accountId]);
+  const ownerId = ownerResult.rows[0]?.user_id;
+
+  // Add owner to userIds if not already present
+  if (ownerId && !userIds.includes(ownerId)) {
+    userIds = [...userIds, ownerId];
+  }
+
   // Verify all users exist
   if (userIds.length > 0) {
     const usersResult = await query(

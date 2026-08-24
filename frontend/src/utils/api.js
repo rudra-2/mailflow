@@ -5,7 +5,7 @@ const BASE = '/api';
 // triggers a CORS preflight the server rejects. Any raw fetch() to /api elsewhere
 // in the app must include this same header (see CSRF_HEADER).
 export const CSRF_HEADER = 'X-Requested-With';
-export const CSRF_VALUE = 'MailFlow';
+export const CSRF_VALUE = 'Fast Owl Mail';
 const messageBodyRequests = new Map();
 
 async function request(method, path, body, extraHeaders) {

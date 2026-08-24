@@ -1838,16 +1838,26 @@ export class ImapManager {
       try {
         await raceTimeout(this.syncFolders(account, client), 20000, 'Initial folder sync');
         this.lastFolderSyncAt.set(account.id, Date.now());
+
+        // Check if this is a fresh account (no messages yet) to respect initial_sync_mode
+        const isFreshAccount = !account.initial_sync_completed;
+        const initialSyncMode = account.initial_sync_mode || 'now';
+
         // noBodyParts=true: consistent with the periodic sync — envelope/flags/uid only.
         // Fetching body parts on initial connect stalls on slow servers (purelymail et al).
         if (providerProfile(account).freshInboxSync) {
-          await this._syncInboxWithFreshLogin(account);
+          await this._syncInboxWithFreshLogin(account, initialSyncMode, isFreshAccount);
         } else {
           await raceTimeout(
-            this.syncMessages(account, client, 'INBOX', 20, false, true),
+            this.syncMessages(account, client, 'INBOX', 20, false, true, initialSyncMode, isFreshAccount),
             40000,
             'Initial message sync',
           );
+        }
+
+        // Mark initial sync as completed after first successful sync
+        if (isFreshAccount) {
+          await query('UPDATE email_accounts SET initial_sync_completed = true WHERE id = $1', [account.id]);
         }
       } catch (syncErr) {
         console.warn(`Initial sync skipped for ${logAccount(account)}: ${extractImapError(syncErr)}`);
@@ -2047,7 +2057,7 @@ export class ImapManager {
     return ms;
   }
 
-  async _syncInboxWithFreshLogin(account) {
+  async _syncInboxWithFreshLogin(account, initialSyncMode = 'now', isFreshAccount = false) {
     let client = null;
     try {
       const fresh = await raceTimeout(ensureFreshToken(account), 15000, 'Fresh sync token refresh');
@@ -2060,7 +2070,7 @@ export class ImapManager {
       // desktop stayed stale until a manual refresh. modseq bumps on flag changes too, so
       // deferring the decision to syncMessages catches them.
       return await raceTimeout(
-        this.syncMessages(account, client, 'INBOX', 20, false, true),
+        this.syncMessages(account, client, 'INBOX', 20, false, true, initialSyncMode, isFreshAccount),
         55000,
         'Fresh sync wall-clock',
       );
@@ -2520,7 +2530,9 @@ export class ImapManager {
   // noBodyParts: skip ALL body part fetches (uid/flags/envelope/bodyStructure only).
   // Used for the periodic sync interval so slow servers like purelymail.com don't time out
   // fetching 3+ body parts × 50 messages.  Snippets come from backfill or on-demand fetches.
-  async syncMessages(account, client, folder = 'INBOX', limit = 50, prefetchBody = true, noBodyParts = false) {
+  // initialSyncMode: 'now' | '7days' | '30days' | 'all' — for initial sync boundary
+  // isFreshAccount: true if this is the first sync for this account (initial_sync_completed = false)
+  async syncMessages(account, client, folder = 'INBOX', limit = 50, prefetchBody = true, noBodyParts = false, initialSyncMode = 'now', isFreshAccount = false) {
     const provider = providerProfile(account);
 
     try {
@@ -2812,6 +2824,28 @@ export class ImapManager {
           serverExists: mailbox.exists,
         });
 
+        // For initial sync with a fresh account, limit the sync range based on initial_sync_mode
+        // Only applies if this is a fresh account AND we have no local UIDs yet
+        let initialSyncSince = null;
+        if (isFreshAccount && folder === 'INBOX' && maxKnownUid === 0) {
+          const now = new Date();
+          switch (initialSyncMode) {
+            case '7days':
+              initialSyncSince = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+              break;
+            case '30days':
+              initialSyncSince = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+              break;
+            case 'all':
+              initialSyncSince = null; // sync everything
+              break;
+            case 'now':
+            default:
+              initialSyncSince = new Date(now.getTime() - 24 * 60 * 60 * 1000); // last 24 hours
+              break;
+          }
+        }
+
         // ── New-mail phase — UID-watermark safety net for a populated local cache. Fetches only
         // UIDs above the highest we already have — usually just the newest message, then a no-op
         // upsert. When no local UID exists, the full plan above owns metadata ingestion instead.
@@ -2893,8 +2927,23 @@ export class ImapManager {
           // older un-cached messages in a large folder are backfill's job, not this scan's; backfill
           // runs on connect/reconnect/reindex and its dbCount-vs-serverTotal check re-detects the gap.
           const liveExists = client.mailbox?.exists ?? 0;
-          const phase2Range = liveExists > limit
+          let phase2Range = liveExists > limit
             ? `${liveExists - limit + 1}:${liveExists}` : '1:*';
+
+          // For initial sync with a fresh account, respect the initial_sync_mode boundary
+          // Only applies if this is a fresh account AND we have no local UIDs yet AND it's INBOX
+          if (isFreshAccount && folder === 'INBOX' && maxKnownUid === 0 && initialSyncSince) {
+            // Use SINCE search to limit to messages since the initial sync boundary
+            // This will be used in the fetch instead of phase2Range
+            // We'll convert the date to IMAP format: DD-MMM-YYYY
+            const day = String(initialSyncSince.getDate()).padStart(2, '0');
+            const month = initialSyncSince.toLocaleString('en-US', { month: 'short' }).toUpperCase();
+            const year = initialSyncSince.getFullYear();
+            const imapDate = `${day}-${month}-${year}`;
+
+            // Use IMAP SEARCH SINCE to get only messages since the boundary
+            phase2Range = `SINCE ${imapDate}`;
+          }
           try {
             const scan = (async () => {
               for await (const msg of client.fetch(phase2Range, fetchQuery)) {
@@ -2994,7 +3043,7 @@ export class ImapManager {
               body: alertCount === 1
                 ? (latest.subject || '(no subject)')
                 : `${alertCount} new messages`,
-              icon: '/icon-512.png',
+              icon: '/fastowl-logo.png',
               // Deep-link the notification to the latest message (the notification's
               // tag collapses arrivals into one card representing `latest`). Guarded:
               // fall back to the inbox if the id is somehow absent.

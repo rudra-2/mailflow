@@ -88,7 +88,11 @@ router.get('/accounts/:id/users', async (req, res) => {
 
     const users = await getAccountUsers(id);
     // Also get all users for the selection UI - include name and email fields for frontend
-    const allUsersResult = await query('SELECT id, username, display_name, is_admin FROM users ORDER BY username');
+    // Exclude the current admin user since they already have access to all accounts as admin
+    const allUsersResult = await query(
+      'SELECT id, username, display_name, is_admin FROM users WHERE id != $1 ORDER BY username',
+      [req.session.userId]
+    );
     const allUsers = allUsersResult.rows.map(u => ({
       ...u,
       name: u.display_name || u.username,

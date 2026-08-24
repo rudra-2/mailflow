@@ -2,7 +2,8 @@ FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
 
 WORKDIR /app
 
-COPY backend/package.json backend/package-lock.json ./
+COPY package.json package-lock.json ./
+COPY backend/package.json ./backend/package.json
 RUN npm ci --omit=dev
 
 FROM node:22-alpine AS runtime

@@ -1,60 +1,60 @@
 {
-  "name": "MailFlow",
-  "short_name": "MailFlow",
+  "name": "Fast Owl Mail",
+  "short_name": "Fast Owl",
   "description": "Your unified inbox",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f0f11",
-  "theme_color": "#7c6af7",
+  "background_color": "#eff1f5",
+  "theme_color": "#8839ef",
   "orientation": "portrait-primary",
   "protocol_handlers": [
     { "protocol": "mailto", "url": "/?mailto=%s" }
   ],
   "icons": [
     {
-      "src": "/icon-512.png",
+      "src": "/fastowl-logo.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable any"
     },
     {
-      "src": "/icon-384.png",
+      "src": "/fastowl-logo.png",
       "sizes": "384x384",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-192.png",
+      "src": "/fastowl-logo.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-152.png",
+      "src": "/fastowl-logo.png",
       "sizes": "152x152",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-144.png",
+      "src": "/fastowl-logo.png",
       "sizes": "144x144",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-128.png",
+      "src": "/fastowl-logo.png",
       "sizes": "128x128",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-96.png",
+      "src": "/fastowl-logo.png",
       "sizes": "96x96",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-72.png",
+      "src": "/fastowl-logo.png",
       "sizes": "72x72",
       "type": "image/png",
       "purpose": "any"
