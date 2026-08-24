@@ -1,41 +1,58 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "vite",
-  "buildCommand": "npm run build",
-  "outputDirectory": "frontend/dist",
-  "installCommand": "npm install --prefix frontend && npm install --prefix backend",
-  "devCommand": "npm run dev --prefix frontend",
-  "regions": ["iad1"],
-  "functions": {
-    "backend/src/index.js": {
+  "services": {
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite",
+      "buildCommand": "npm run build",
+      "outputDirectory": "dist",
+      "installCommand": "npm install",
+      "devCommand": "npm run dev"
+    },
+    "backend": {
+      "root": "backend",
+      "framework": "express",
       "runtime": "nodejs20.x",
-      "maxDuration": 30
+      "entrypoint": "src/index.js",
+      "installCommand": "npm install",
+      "buildCommand": "echo 'No build step required for Express'",
+      "devCommand": "npm run dev",
+      "functions": {
+        "src/index.js": {
+          "maxDuration": 60,
+          "memory": 1024
+        }
+      }
     }
   },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/backend/src/index.js"
+      "destination": { "service": "backend" }
     },
     {
       "source": "/oauth/(.*)",
-      "destination": "/backend/src/index.js"
+      "destination": { "service": "backend" }
     },
     {
       "source": "/auth/oidc/(.*)",
-      "destination": "/backend/src/index.js"
+      "destination": { "service": "backend" }
     },
     {
       "source": "/carddav/(.*)",
-      "destination": "/backend/src/index.js"
+      "destination": { "service": "backend" }
     },
     {
       "source": "/.well-known/(.*)",
-      "destination": "/backend/src/index.js"
+      "destination": { "service": "backend" }
+    },
+    {
+      "source": "/ws",
+      "destination": { "service": "backend" }
     },
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": { "service": "frontend" }
     }
   ],
   "headers": [
@@ -66,7 +83,6 @@
       ]
     }
   ],
-  "env": {
-    "NODE_ENV": "production"
-  }
+  "regions": ["iad1"],
+  "fluid": true
 }
