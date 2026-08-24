@@ -12,7 +12,6 @@
     "backend": {
       "root": "backend",
       "framework": "express",
-      "runtime": "nodejs20.x",
       "entrypoint": "src/index.js",
       "installCommand": "npm install",
       "buildCommand": "echo 'No build step required for Express'",
