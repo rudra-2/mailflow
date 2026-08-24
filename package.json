@@ -1,0 +1,22 @@
+{
+  "name": "mailflow",
+  "version": "3.1.4",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "build": "npm run build --prefix frontend",
+    "dev": "concurrently \"npm run dev --prefix frontend\" \"npm run dev --prefix backend\"",
+    "install:all": "npm install --prefix frontend && npm install --prefix backend",
+    "vercel:build": "npm run build --prefix frontend",
+    "vercel:dev": "vercel dev"
+  },
+  "engines": {
+    "node": ">=22 <23"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}
