@@ -1,0 +1,54 @@
+# Ignore files that shouldn't be deployed
+.git
+.gitignore
+README.md
+*.md
+docker-compose*.yml
+Dockerfile*
+*.sh
+nginx.conf
+generate-cert.sh
+*.log
+.env
+.env.local
+.env.*.local
+node_modules
+dist
+build
+*.tmp
+*.temp
+coverage
+.nyc_output
+vitest.config.ts
+eslint.config.js
+vitest.setup.ts
+*.test.js
+*.test.ts
+*.spec.js
+*.spec.ts
+
+# Backend specific
+backend/node_modules
+backend/dist
+backend/build
+backend/*.log
+
+# Frontend specific
+frontend/node_modules
+frontend/dist
+frontend/build
+frontend/*.log
+frontend/packages/release
+frontend/packages/electron/icons/*.ico
+frontend/packages/electron/icons/*.icns
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
