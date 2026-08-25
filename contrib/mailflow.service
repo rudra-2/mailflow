@@ -1,4 +1,4 @@
-# MailFlow — systemd service for native installs
+# Fast Owl Mail — systemd service for native installs
 #
 # Setup:
 #   1. Copy to /etc/systemd/system/mailflow.service
@@ -8,7 +8,7 @@
 #      sudo systemctl enable --now mailflow
 
 [Unit]
-Description=MailFlow backend
+Description=Fast Owl Mail backend
 Documentation=https://github.com/maathimself/mailflow
 After=network.target postgresql.service redis.service
 

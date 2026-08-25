@@ -14,7 +14,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        registerPlugin(MailFlowNativePlugin.class);
+        registerPlugin(FastOwlMailNativePlugin.class);
         super.onCreate(savedInstanceState);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -25,11 +25,11 @@ public class MainActivity extends BridgeActivity {
 
         if (bridge != null) {
             configureCookies();
-            bridge.setWebViewClient(new MailFlowWebViewClient(bridge, this));
-            String savedHost = MailFlowNativePlugin.getSavedHost(this);
+            bridge.setWebViewClient(new FastOwlMailWebViewClient(bridge, this));
+            String savedHost = FastOwlMailNativePlugin.getSavedHost(this);
             configureNativeMessageBridge(savedHost);
             if (savedHost != null) {
-                MailFlowBackgroundSync.schedule(this);
+                FastOwlMailBackgroundSync.schedule(this);
                 bridge.getWebView().post(() -> bridge.getWebView().loadUrl(savedHost));
             }
         }
@@ -46,13 +46,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        MailFlowNativePlugin.resumePendingUpdateInstall();
+        FastOwlMailNativePlugin.resumePendingUpdateInstall();
     }
 
     @Override
     public void onStop() {
         flushCookies();
-        MailFlowBackgroundSync.schedule(this);
+        FastOwlMailBackgroundSync.schedule(this);
         super.onStop();
     }
 
@@ -95,42 +95,42 @@ public class MainActivity extends BridgeActivity {
 
         String action = intent.getAction();
         Uri data = intent.getData();
-        if (MailFlowNativePlugin.isPrivilegedNativeAction(action)
-            && !MailFlowNativePlugin.isTrustedNativeIntent(this, intent)) return;
+        if (FastOwlMailNativePlugin.isPrivilegedNativeAction(action)
+            && !FastOwlMailNativePlugin.isTrustedNativeIntent(this, intent)) return;
         if (!markIntentHandled(intent)) return;
 
-        if (MailFlowNativePlugin.ACTION_OPEN_MESSAGE.equals(action)) {
-            MailFlowNativePlugin.sendOpenMessageAction(intent);
+        if (FastOwlMailNativePlugin.ACTION_OPEN_MESSAGE.equals(action)) {
+            FastOwlMailNativePlugin.sendOpenMessageAction(intent);
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_REPLY_MESSAGE.equals(action)) {
-            MailFlowNativePlugin.sendReplyMessageAction(intent);
+        if (FastOwlMailNativePlugin.ACTION_REPLY_MESSAGE.equals(action)) {
+            FastOwlMailNativePlugin.sendReplyMessageAction(intent);
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_DELETE_MESSAGE.equals(action)) {
-            MailFlowNativePlugin.sendDeleteMessageAction(intent);
+        if (FastOwlMailNativePlugin.ACTION_DELETE_MESSAGE.equals(action)) {
+            FastOwlMailNativePlugin.sendDeleteMessageAction(intent);
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_STAR_MESSAGE.equals(action)) {
-            MailFlowNativePlugin.sendStarMessageAction(intent);
+        if (FastOwlMailNativePlugin.ACTION_STAR_MESSAGE.equals(action)) {
+            FastOwlMailNativePlugin.sendStarMessageAction(intent);
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_COMPOSE.equals(action)) {
-            MailFlowNativePlugin.sendComposeAction();
+        if (FastOwlMailNativePlugin.ACTION_COMPOSE.equals(action)) {
+            FastOwlMailNativePlugin.sendComposeAction();
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_SYNC.equals(action)) {
-            MailFlowNativePlugin.sendSyncAction();
+        if (FastOwlMailNativePlugin.ACTION_SYNC.equals(action)) {
+            FastOwlMailNativePlugin.sendSyncAction();
             return;
         }
 
-        if (MailFlowNativePlugin.ACTION_INSTALL_UPDATE.equals(action)) {
-            MailFlowNativePlugin.installDownloadedUpdateFromIntent();
+        if (FastOwlMailNativePlugin.ACTION_INSTALL_UPDATE.equals(action)) {
+            FastOwlMailNativePlugin.installDownloadedUpdateFromIntent();
             return;
         }
 
@@ -141,18 +141,18 @@ public class MainActivity extends BridgeActivity {
             }
 
             if ("compose".equalsIgnoreCase(route)) {
-                MailFlowNativePlugin.sendComposeAction();
+                FastOwlMailNativePlugin.sendComposeAction();
                 return;
             }
 
             if ("sync".equalsIgnoreCase(route)) {
-                MailFlowNativePlugin.sendSyncAction();
+                FastOwlMailNativePlugin.sendSyncAction();
                 return;
             }
         }
 
         if ((Intent.ACTION_SENDTO.equals(action) || Intent.ACTION_VIEW.equals(action)) && data != null && "mailto".equalsIgnoreCase(data.getScheme())) {
-            MailFlowNativePlugin.sendMailtoAction(data);
+            FastOwlMailNativePlugin.sendMailtoAction(data);
         }
     }
 
@@ -177,7 +177,7 @@ public class MainActivity extends BridgeActivity {
 
     void configureNativeMessageBridge(String configuredHost) {
         if (bridge == null || bridge.getWebView() == null) return;
-        MailFlowNativeMessageBridge.configure(bridge.getWebView(), this, configuredHost);
+        FastOwlMailNativeMessageBridge.configure(bridge.getWebView(), this, configuredHost);
     }
 
     private void flushCookies() {

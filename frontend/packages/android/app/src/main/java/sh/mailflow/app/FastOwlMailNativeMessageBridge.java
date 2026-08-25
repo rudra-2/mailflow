@@ -8,10 +8,10 @@ import com.getcapacitor.JSObject;
 import java.util.Collections;
 import org.json.JSONObject;
 
-final class MailFlowNativeMessageBridge {
-    private static final String BRIDGE_NAME = "MailFlowAndroid";
+final class FastOwlMailNativeMessageBridge {
+    private static final String BRIDGE_NAME = "FastOwlMailAndroid";
 
-    private MailFlowNativeMessageBridge() {}
+    private FastOwlMailNativeMessageBridge() {}
 
     static void configure(WebView webView, Context context, String configuredHost) {
         if (webView == null || context == null) return;
@@ -37,7 +37,7 @@ final class MailFlowNativeMessageBridge {
                     response.put("id", request.optString("id", ""));
                     response.put(
                         "result",
-                        MailFlowNativePlugin.handleNativeBridgeRequest(
+                        FastOwlMailNativePlugin.handleNativeBridgeRequest(
                             context.getApplicationContext(),
                             request.optString("method", ""),
                             request.optJSONObject("args")

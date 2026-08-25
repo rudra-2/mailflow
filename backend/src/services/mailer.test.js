@@ -19,7 +19,7 @@ const CONFIG = {
   tls: 'STARTTLS',
   user: 'system@internal.lan',
   pass: 'ENCRYPTED',
-  fromName: 'MailFlow',
+  fromName: 'Fast Owl Mail',
   fromEmail: 'system@internal.lan',
 };
 

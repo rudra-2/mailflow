@@ -21,6 +21,9 @@ for (const [size, file] of pngBySize) {
   fs.copyFileSync(file, path.join(iconDir, `${size}x${size}.png`));
 }
 
+// Also copy the SVG for Linux
+fs.copyFileSync(path.join(publicDir, 'fastowl-svg.svg'), path.join(iconDir, 'fastowl-svg.svg'));
+
 writeIco(path.join(iconDir, 'icon.ico'), [512, 128]);
 writeIcns(path.join(iconDir, 'icon.icns'), [
   ['ic07', 128],

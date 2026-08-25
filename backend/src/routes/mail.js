@@ -1639,7 +1639,7 @@ router.post('/messages/bulk-archive', async (req, res) => {
 // Snoozing a single message doesn't work on Gmail: Gmail groups the inbox by
 // conversation, so moving one message to Snoozed only strips \Inbox from that
 // message — its thread siblings keep \Inbox and the whole conversation stays in
-// the inbox (#271). MailFlow's own inbox is thread-grouped too. So we snooze the
+// the inbox (#271). Fast Owl Mail's own inbox is thread-grouped too. So we snooze the
 // entire conversation, but bounded to the RFC 5322 reply chain (Message-ID /
 // In-Reply-To / References links) rather than thread_id: thread_id falls back to
 // subject grouping and can lump hundreds of unrelated messages together (e.g.

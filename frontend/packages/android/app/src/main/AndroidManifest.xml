@@ -60,7 +60,7 @@
         </provider>
 
         <receiver
-            android:name=".MailFlowNotificationActionReceiver"
+            android:name=".FastOwlMailNotificationActionReceiver"
             android:exported="false" />
     </application>
 

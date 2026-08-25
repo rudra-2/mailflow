@@ -12,6 +12,16 @@ export const pool = new Pool({
   max: 20,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
+  // SSL: enable for external hosts (Aiven, etc.), disable for local 'postgres' host.
+  // Explicit DB_SSL env var overrides auto-detection.
+  ssl: (() => {
+    if (process.env.DB_SSL === 'true') return { rejectUnauthorized: false };
+    if (process.env.DB_SSL === 'false') return false;
+    // Auto-detect: use SSL unless connecting to local Docker postgres
+    return process.env.DB_HOST && process.env.DB_HOST !== 'postgres'
+      ? { rejectUnauthorized: false }
+      : false;
+  })(),
   // Apply statement_timeout via PostgreSQL startup options so it is set during
   // the connection handshake, before any queries can run. The alternative —
   // pool.on('connect') + client.query('SET ...') — is racy: pg does not await

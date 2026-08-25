@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MailFlow Setup</title>
+    <title>Fast Owl Mail Setup</title>
     <style>
       :root {
         color-scheme: dark light;
@@ -104,12 +104,12 @@
   </head>
   <body class="setup-pending">
     <main>
-      <h1>Connect MailFlow</h1>
-      <p>Enter the host for your MailFlow server.</p>
+      <h1>Connect Fast Owl Mail</h1>
+      <p>Enter the host for your Fast Owl Mail server.</p>
 
       <form id="setup-form">
         <label>
-          MailFlow host
+          Fast Owl Mail host
           <input
             id="host-input"
             name="host"
@@ -132,10 +132,10 @@
       const error = document.querySelector('#error');
 
       function installCapacitorNativeBridge() {
-        const plugin = window.Capacitor?.Plugins?.MailFlowNative;
-        if (!plugin || window.mailflowNative) return;
+        const plugin = window.Capacitor?.Plugins?.FastOwlNative;
+        if (!plugin || window.fastowlNative) return;
 
-        window.mailflowNative = {
+        window.fastowlNative = {
           getHost: async () => {
             const result = await plugin.getHost();
             return result?.host || null;
@@ -221,7 +221,7 @@
             loadHost(host);
           }
         } catch (err) {
-          error.textContent = err.message || 'Enter a valid MailFlow host.';
+          error.textContent = err.message || 'Enter a valid Fast Owl Mail host.';
           button.disabled = false;
         }
       });

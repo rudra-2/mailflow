@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MailFlow Host Unavailable</title>
+    <title>Fast Owl Mail Host Unavailable</title>
     <style>
       :root {
         color-scheme: dark light;
@@ -75,7 +75,7 @@
     <main>
       <img src="/fastowl-logo.png" alt="Fast Owl Mail" />
       <h1>Host is not available</h1>
-      <p>MailFlow could not reach the configured server. Check the host address or choose a different MailFlow server.</p>
+      <p>Fast Owl Mail could not reach the configured server. Check the host address or choose a different Fast Owl Mail server.</p>
       <button id="change-host-button" type="button">Change host</button>
     </main>
 
@@ -83,10 +83,10 @@
       const button = document.querySelector('#change-host-button');
 
       function installCapacitorNativeBridge() {
-        const plugin = window.Capacitor?.Plugins?.MailFlowNative;
-        if (!plugin || window.mailflowNative) return;
+        const plugin = window.Capacitor?.Plugins?.FastOwlNative;
+        if (!plugin || window.fastowlNative) return;
 
-        window.mailflowNative = {
+        window.fastowlNative = {
           resetHost: async () => plugin.resetHost(),
         };
       }
@@ -96,7 +96,7 @@
 
         try {
           installCapacitorNativeBridge();
-          await window.mailflowNative?.resetHost?.();
+          await window.fastowlNative?.resetHost?.();
         } catch {
           button.disabled = false;
         }

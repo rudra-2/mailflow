@@ -1,4 +1,4 @@
-# Contributing to MailFlow
+# Contributing to Fast Owl Mail
 
 Thank you for your interest in contributing. This document covers the process and expectations for submitting changes.
 

@@ -1,4 +1,5 @@
-const BASE = '/api';
+// Use VITE_API_URL in production (cross-domain deployments), fallback to relative /api for local dev
+const BASE = import.meta.env.VITE_API_URL || '/api';
 
 // Sent on every /api request so the backend CSRF guard accepts it. A cross-site
 // form/navigation cannot set a custom header, and a cross-origin fetch that tries

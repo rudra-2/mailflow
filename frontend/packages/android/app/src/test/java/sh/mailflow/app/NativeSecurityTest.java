@@ -71,15 +71,15 @@ public class NativeSecurityTest {
 
     @Test
     public void onlyInternalCustomActionsRequireIntentAuthentication() {
-        assertTrue(MailFlowNativePlugin.isPrivilegedNativeAction(
-            MailFlowNativePlugin.ACTION_OPEN_MESSAGE
+        assertTrue(FastOwlMailNativePlugin.isPrivilegedNativeAction(
+            FastOwlMailNativePlugin.ACTION_OPEN_MESSAGE
         ));
-        assertTrue(MailFlowNativePlugin.isPrivilegedNativeAction(
-            MailFlowNativePlugin.ACTION_INSTALL_UPDATE
+        assertTrue(FastOwlMailNativePlugin.isPrivilegedNativeAction(
+            FastOwlMailNativePlugin.ACTION_INSTALL_UPDATE
         ));
-        assertFalse(MailFlowNativePlugin.isPrivilegedNativeAction(
+        assertFalse(FastOwlMailNativePlugin.isPrivilegedNativeAction(
             "android.intent.action.VIEW"
         ));
-        assertFalse(MailFlowNativePlugin.isPrivilegedNativeAction(null));
+        assertFalse(FastOwlMailNativePlugin.isPrivilegedNativeAction(null));
     }
 }

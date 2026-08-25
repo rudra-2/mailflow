@@ -11,12 +11,12 @@ import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 
-public class MailFlowWebViewClient extends BridgeWebViewClient {
+public class FastOwlMailWebViewClient extends BridgeWebViewClient {
     private static final String FALLBACK_URL = "file:///android_asset/public/host-unavailable.html";
     private final Context context;
     private boolean loadingFallback = false;
 
-    public MailFlowWebViewClient(Bridge bridge, Context context) {
+    public FastOwlMailWebViewClient(Bridge bridge, Context context) {
         super(bridge);
         this.context = context.getApplicationContext();
     }
@@ -49,9 +49,9 @@ public class MailFlowWebViewClient extends BridgeWebViewClient {
         super.onReceivedHttpError(view, request, errorResponse);
 
         if (!request.isForMainFrame() || errorResponse == null) return;
-        int statusCode = errorResponse.getStatusCode();
-        if ((statusCode == 404 || statusCode == 502 || statusCode == 503 || statusCode == 504) && isConfiguredHost(request.getUrl().toString())) {
-            loadFallback(view);
+        int status = errorResponse.getStatusCode();
+        if (status == 404 || status >= 500) {
+            loadFallback();
         }
     }
 
@@ -59,67 +59,47 @@ public class MailFlowWebViewClient extends BridgeWebViewClient {
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
         super.onReceivedError(view, request, error);
 
-        if (request.isForMainFrame() && isConfiguredHost(request.getUrl().toString())) {
-            loadFallback(view);
+        if (!request.isForMainFrame()) return;
+        int errorCode = error.getErrorCode();
+        if (errorCode == android.webkit.WebViewClient.ERROR_HOST_LOOKUP
+            || errorCode == android.webkit.WebViewClient.ERROR_CONNECT
+            || errorCode == android.webkit.WebViewClient.ERROR_TIMEOUT
+            || errorCode == android.webkit.WebViewClient.ERROR_UNKNOWN) {
+            loadFallback();
         }
     }
 
-    @Override
-    public void onPageFinished(WebView view, String url) {
-        super.onPageFinished(view, url);
-
-        if (FALLBACK_URL.equals(url)) return;
-        loadingFallback = false;
-
-        if (!isConfiguredHost(url)) return;
-
-        MailFlowNativePlugin.injectCapacitorCompat(view);
-        MailFlowNativePlugin.injectPendingActions(view, context);
-
-        view.evaluateJavascript("(document.body ? document.body.innerText : '')", (text) -> {
-            String bodyText = text == null ? "" : text.toLowerCase();
-            if (bodyText.contains("rewrite 502 bad gateway page") || bodyText.contains("rewrite 404 error page")) {
-                loadFallback(view);
-            }
+    private void loadFallback() {
+        if (loadingFallback) return;
+        loadingFallback = true;
+        view().post(() -> {
+            if (view() != null) view().loadUrl(FALLBACK_URL);
         });
     }
 
+    private WebView view() {
+        if (getBridge() != null) return getBridge().getWebView();
+        return null;
+    }
+
     private boolean isConfiguredHost(String url) {
-        String host = MailFlowNativePlugin.getSavedHost(context);
-        return host != null && NativeSecurity.isSameOrigin(host, url);
+        String host = FastOwlMailNativePlugin.getSavedHost(context);
+        return host != null && url.startsWith(host);
     }
 
     private boolean isWebUrl(Uri uri) {
-        String scheme = uri == null ? null : uri.getScheme();
-        return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+        return "http".equals(uri.getScheme()) || "https".equals(uri.getScheme());
     }
 
     private boolean openExternallyIfNeeded(String url) {
-        if (url == null || url.trim().isEmpty() || isConfiguredHost(url) || FALLBACK_URL.equals(url)) {
-            return false;
-        }
-
-        Uri uri = Uri.parse(url);
-        String scheme = uri.getScheme();
-        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme) && !"mailto".equalsIgnoreCase(scheme)) {
-            return false;
-        }
-
-        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
+        if (!isWebUrl(Uri.parse(url))) return false;
         try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
-        } catch (ActivityNotFoundException error) {
             return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
         }
-
-        return true;
-    }
-
-    private void loadFallback(WebView view) {
-        if (loadingFallback) return;
-        loadingFallback = true;
-        view.post(() -> view.loadUrl(FALLBACK_URL));
     }
 }

@@ -1,12 +1,12 @@
 {
   "name": "mailflow-frontend",
-  "productName": "MailFlow",
+  "productName": "Fast Owl Mail",
   "version": "3.1.4",
-  "description": "A self-hosted, unified webmail client.",
-  "homepage": "https://mailflow.sh",
+  "description": "Fast Owl Mail — your unified inbox by Skyryse Tech",
+  "homepage": "https://fastowl.sh",
   "author": {
     "name": "maathimself",
-    "email": "matthias@mailflow.sh"
+    "email": "matthias@fastowl.sh"
   },
   "type": "module",
   "main": "packages/electron/main.cjs",
@@ -41,8 +41,8 @@
   },
   "build": {
     "appId": "sh.mailflow.app",
-    "productName": "MailFlow",
-    "executableName": "MailFlow",
+    "productName": "Fast Owl Mail",
+    "executableName": "Fast Owl Mail",
     "directories": {
       "output": "packages/release",
       "buildResources": "packages/electron/icons"
@@ -50,7 +50,7 @@
     "icon": "icon",
     "protocols": [
       {
-        "name": "MailFlow email link",
+        "name": "Fast Owl Mail email link",
         "schemes": [
           "mailto"
         ]
@@ -103,8 +103,8 @@
       "category": "Network",
       "desktop": {
         "entry": {
-          "Name": "MailFlow",
-          "StartupWMClass": "MailFlow"
+          "Name": "Fast Owl Mail",
+          "StartupWMClass": "Fast Owl Mail"
         }
       }
     },
@@ -118,7 +118,7 @@
       "fpm": [
         "--replaces=mailflow-frontend",
         "--conflicts=mailflow-frontend",
-        "packages/electron/package-type/deb=/opt/MailFlow/resources/package-type",
+        "packages/electron/package-type/deb=/opt/Fast Owl Mail/resources/package-type",
         "packages/electron/metainfo/sh.mailflow.app.metainfo.xml=/usr/share/metainfo/sh.mailflow.app.metainfo.xml"
       ]
     },
@@ -130,7 +130,7 @@
       ],
       "fpm": [
         "--replaces=mailflow-frontend",
-        "packages/electron/package-type/rpm=/opt/MailFlow/resources/package-type"
+        "packages/electron/package-type/rpm=/opt/Fast Owl Mail/resources/package-type"
       ]
     }
   },
