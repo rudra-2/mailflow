@@ -598,47 +598,49 @@ function darken(hex, t) {
     .join('');
 }
 
-function buildFaviconSvg(accent, count = 0) {
-  const light = lighten(accent, 0.25);
-  const dark  = darken(accent, 0.30);
-  const [dr, dg, db] = hexToRgb(dark);
+async function buildFaviconSvg(accent, count = 0) {
+  // 1. Fetch the static SVG
+  const response = await fetch('/assets/fastowl-svg.svg');
+  const svgText = await response.text();
 
-  let badge = '';
-  if (count > 0) {
-    const label = count > 99 ? '99+' : String(count);
-    const r  = label.length > 2 ? 10 : 11;
-    const cx = 32 - r;
-    const cy = r;
-    const fs = label.length > 2 ? 8 : label.length > 1 ? 12 : 14;
-    badge = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#ef4444" stroke="white" stroke-width="1.5"/>` +
-            `<text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" ` +
-            `fill="white" font-family="system-ui,sans-serif" font-weight="800" font-size="${fs}">${label}</text>`;
+  // 2. Parse string into a DOM tree
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const svgEl = doc.querySelector('svg');
+
+  if (!svgEl) return '';
+
+  // 3. Force output dimensions (Make it BIGGER)
+  svgEl.setAttribute('width', '64');
+  svgEl.setAttribute('height', '64');
+
+  // 4. Force ROUND shape by applying a circular clip-path to the root <svg>
+  let defs = svgEl.querySelector('defs');
+  if (!defs) {
+    defs = doc.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svgEl.insertBefore(defs, svgEl.firstChild);
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="${light}"/>
-      <stop offset="100%" stop-color="${dark}"/>
-    </linearGradient>
-    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="rgba(255,255,255,0.14)"/>
-      <stop offset="100%" stop-color="rgba(255,255,255,0)"/>
-    </linearGradient>
-    <clipPath id="ec">
-      <rect x="5" y="10.5" width="22" height="15" rx="2.5"/>
-    </clipPath>
-  </defs>
-  <rect width="32" height="32" rx="7.5" fill="url(#bg)"/>
-  <rect width="32" height="16" rx="7.5" fill="url(#shine)"/>
-  <rect x="5" y="11.5" width="22" height="15" rx="2.5" fill="rgba(0,0,0,0.18)"/>
-  <rect x="5" y="10.5" width="22" height="15" rx="2.5" fill="white"/>
-  <path d="M5,10.5 L16,20.5 L27,10.5 Z" fill="rgba(${dr},${dg},${db},0.10)" clip-path="url(#ec)"/>
-  <path d="M5,10.5 L16,20.5 L27,10.5" fill="none" stroke="rgba(${dr},${dg},${db},0.38)" stroke-width="1.4" stroke-linejoin="round" clip-path="url(#ec)"/>
-  <line x1="5" y1="25.5" x2="13" y2="20" stroke="rgba(${dr},${dg},${db},0.16)" stroke-width="1.1"/>
-  <line x1="27" y1="25.5" x2="19" y2="20" stroke="rgba(${dr},${dg},${db},0.16)" stroke-width="1.1"/>
-  ${badge}
-</svg>`;
+  // Define a circular clipping mask based on viewBox dimensions
+  const clipPath = doc.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
+  clipPath.setAttribute('id', 'circle-mask');
+  
+  const circle = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  circle.setAttribute('cx', '16');
+  circle.setAttribute('cy', '16');
+  circle.setAttribute('r', '16'); // 16px radius creates a 32px full circle
+  
+  clipPath.appendChild(circle);
+  defs.appendChild(clipPath);
+
+  // Apply mask to all contents of the SVG
+  svgEl.setAttribute('clip-path', 'url(#circle-mask)');
+
+  // 5. Convert back to string and return as Data URL
+  const serializer = new XMLSerializer();
+  const modifiedSvg = serializer.serializeToString(svgEl);
+
+  return `data:image/svg+xml,${encodeURIComponent(modifiedSvg)}`;
 }
 
 // ── Sender avatar color ───────────────────────────────────────────────────────

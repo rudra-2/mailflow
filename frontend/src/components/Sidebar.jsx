@@ -807,7 +807,7 @@ export default function Sidebar() {
       }}>
         {!sidebarCollapsed && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <LogoMark size={24} />
+            <img src="/fastowl-svg.svg" alt="FastOwl Mail" style={{ width: 36, height: 36, borderRadius: '50%' }} />
             <span style={{ display: 'flex', alignItems: 'baseline', gap: 0 }}>
               <span style={{
                 fontFamily: "'Syne', sans-serif",
@@ -815,12 +815,12 @@ export default function Sidebar() {
                 color: 'var(--text-primary)',
                 letterSpacing: '-0.02em', whiteSpace: 'nowrap',
               }}>
-                Fast Owl
+                FastOwl &nbsp;
               </span>
               <span style={{
                 fontFamily: "'Syne', sans-serif",
                 fontSize: 17, fontWeight: 600,
-                color: 'var(--accent)',
+                color: 'rgb(99,72,50)',
                 letterSpacing: '-0.02em', whiteSpace: 'nowrap',
               }}>
                 Mail
